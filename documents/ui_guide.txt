@@ -1,0 +1,42 @@
+# PMYS-AI Platformu: Kapsamlı Yapay Zeka ve Makine Öğrenmesi Özellikleri Rehberi
+
+Bu döküman, PMYS-AI platformu üzerindeki tüm gelişmiş yapay zeka (AI) ve makine öğrenmesi (ML) yeteneklerini, bu özelliklerin nerede bulunduğunu ve teknik işlevlerini detaylandırır.
+
+## 1. Navigasyon ve Genel Erişim
+- ** AI İstemci Sorgulama:** "İstemciler" sayfasındaki arama çubuğudur. Doğal dilde sorguları (Örn: "CPU kullanımı %80'den fazla olan aktif cihazlar", "Son 3 gündür görülmeyenler") Django ORM filtrelerine dönüştürerek sonuçları listeler.
+
+## 2. AI Merkezi ( AI Merkezi)
+Platformun stratejik analiz üssüdür. Sol menüdeki sekmeler üzerinden erişilen modüller:
+
+- ** Sistem Öz-Raporu:** Sistem metriklerini, güvenlik denetimlerini ve zombi süreç raporlarını birleştirir. Yapay zeka ile 1-100 arası bir "Sağlık Skoru" hesaplar ve yönetici özeti sunar.
+- ** Konfigürasyon Analizi:** SSH vb. sistem ayarlarını tarar. Güvenlik skoru üretir ve zayıf ayarlar için (Örn: zayıf şifreleme, açık portlar) iyileştirme önerileri sunar.
+- ** Yama Önceliklendirme:** Eksik paketleri ve CVE açıklarını analiz eder. Kritik sistem bileşenlerini (kernel, ssh vb.) "ACİL" olarak işaretleyerek yama takvimini optimize eder.
+- ** Uygulama Temizleyici:** Kullanılmayan (atıl) uygulamaları ML ile tespit eder. Silinmesi durumunda elde edilecek disk tasarrufunu ve işlemin risk seviyesini gösterir.
+- **⏰ Akıllı Bakım Planı:** Son 7 günlük CPU yük trendlerini (ML Zaman Serisi) analiz eder. Toplu yama ve bakım işlemleri için sistemin en boşta olduğu "En İyi Aralık" önerisini sunar.
+- ** Kullanıcı Profili:** Klavye ve fare aktivitelerini K-Means algoritması ile kümeleyerek kullanıcının aktif mesai, mola ve pasif olduğu saatleri profiller.
+
+## 3. İstemci Yönetimi ve Simülasyon (İstemciler Sayfası)
+İstemci tablosundaki butonlar aracılığıyla erişilen AI yetenekleri:
+
+- ** Paket Etki Simülatörü:** Bir paketin silinmesi durumunda sistemde oluşacak riskleri simüle eder. Bağımlılık ağacını analiz ederek hangi kritik servislerin (GUI, Ağ vb.) zarar görebileceğini raporlar.
+- ** Zombi İzleyici:** Makinedeki zombi süreçleri, anomali gösteren işlemleri ve riskli processleri listeler.
+
+## 4. Akıllı Güvenlik ve Log Analizi (Loglar Sayfası)
+ML modelleri tarafından üretilen alarmlar ve analizler:
+
+- ** AI Log Analizi:** " Güvenlik Logları" sekmesindeki alarmların yanındaki mor butondur. Karmaşık sistem loglarının "Kök Neden"ini açıklar ve insan dilinde özetler.
+
+## 5. Arka Planda Çalışan ML Koruma Katmanları
+Sistemin "Güvenlik Logları" kısmına otomatik uyarı düşüren motorlar:
+
+- ** Kaynak Anomalisi:** Olağandışı CPU/RAM/Ağ tüketimini (Kripto madenci veya zararlı yazılım şüphesi) tespit eder.
+- ** Disk Arıza Tahmini:** SMART verilerini XGBoost modeli ile inceleyerek donanım arıza riskini önceden bildirir.
+- ** Çökme Öngörüsü (Crash Prediction):** Metriklerdeki (ısı, yük) ani ivmelenmeleri takip ederek Kernel Panic veya çökme riskini tahmin eder.
+- ** Gizli Tünel Tespiti (Covert Tunnel):** Ağ trafiğini sınıflandırarak (Web, Update, Video) veri sızıntısı amaçlı gizli tünelleri saptar.
+- ** Ransomware Koruması:** Yüksek disk yazma hızı ve dosya entropisindeki (şifreleme) artışı takip ederek fidye yazılımı saldırılarını tespit eder.
+- ** Akıllı OOM Müdahalesi:** RAM dolduğunda hangi uygulamanın feda edileceğini (uyutulacağını) ML ile seçer.
+- ** Rootkit Tespiti:** Çekirdeğe (Kernel) enjekte edilen imzasız veya şüpheli modülleri saptar.
+- ** Servis Döngü Analizi:** Markov zinciri kullanarak sürekli hata veren ve döngüye giren servisleri tespit eder.
+- ** Enerji Verimliliği:** Atıl durumdaki donanımları veya aşırı yüklenmiş darboğazları saptayarak yeşil bilişim önerileri sunar.
+- ** SSH Anomali Denetimi:** Standart dışı saatlerdeki veya dış IP'lerden gelen şüpheli SSH bağlantılarını raporlar.
+- ** DLP (Veri Sızıntısı):** Dış IP'lere yapılan anormal büyüklükteki veri transferlerini takip eder.

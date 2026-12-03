@@ -1,0 +1,5 @@
+{% extends "rest_framework/base.html" %}
+{% block meta %}{{ block.super }}<meta name="viewport" content="width=device-width, initial-scale=1">{% endblock %}
+{% block title %}{{ name }} · PMYS API{% endblock %}
+{% block style %}{{ block.super }}<link rel="stylesheet" href="/ui/teknik.css"><script src="/ui/teknik-tema.js" defer></script>{% endblock %}
+{% block branding %}<a class="navbar-brand" href="/modules/ai/">PMYS · Yapay zekâ</a>{% endblock %}

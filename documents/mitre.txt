@@ -1,0 +1,154 @@
+> Teknik: Dışa Açık Uygulamaların İstismarı - Public-Facing Application (T1190)
+ > Tanım: Apache HTTP, NGINX, Proxy veya Veritabanı (SQL) gibi dışarıya açık uygulamalardaki zafiyetlerin kullanılarak yetkisiz erişim sağlanmasıdır.
+ > Kritik Komutlar: QRadar ve Firewall üzerinden HTTP/SQL zafiyet logları (No action required in auditd, SIEM rule)
+ > Risk Skoru: 9
+
+ > Teknik: Uzak Servislerin İstismarı - Exploitation of Remote Services (T1210)
+ > Tanım: SMB, SSH gibi uzak servis zafiyetlerinin ağ üzerinden istismar edilerek yanal hareket (lateral movement) veya sisteme giriş yapılmasıdır.
+ > Kritik Komutlar: smbd Message logları, QRadar üzerinden ağ trafiği korelasyonu
+ > Risk Skoru: 10
+
+ > Teknik: Kimlik Bilgisi Erişimi İstismarı - Exploitation for Credential Access (T1212)
+ > Tanım: Dizin servisleri (Open LDAP, Novell eDirectory) üzerinden kullanıcı adı, parola veya yetkilendirme biletlerinin ele geçirilmesidir.
+ > Kritik Komutlar: LDAP anonim sorguları, QRadar kimlik denetim kuralları
+ > Risk Skoru: 10
+
+ > Teknik: Savunma Atlatma İstismarı - Exploitation for Defense Evasion (T1211)
+ > Tanım: Saldırganın, Firewall (iptables), IDS/IPS (Snort) veya Uç Nokta Güvenlik (AV/EDR) ürünlerini atlatması veya devre dışı bırakmasıdır.
+ > Kritik Komutlar: Güvenlik cihazlarından (iptables, Snort, FortiGate vb.) gelen servis durdurma veya bypass logları
+ > Risk Skoru: 9
+
+ > Teknik: Veri Sıkıştırma - Data Compressed (T1002)
+ > Tanım: Saldırganın sistemden veri sızdırmadan önce verileri tek bir dosya haline getirmek ve boyutunu küçültmek için arşiv/sıkıştırma araçlarını kullanmasıdır.
+ > Kritik Komutlar: -S execve -F path=/usr/bin/tar, /usr/bin/gzip, /usr/bin/zip
+ > Risk Skoru: 6
+
+ > Teknik: Yerel Sistemden Veri Toplama - Data from Local System (T1005)
+ > Tanım: Hedef sistem içerisindeki hassas verilerin, yapılandırma dosyalarının kopyalama komutlarıyla toplanmasıdır.
+ > Kritik Komutlar: -w /usr/bin/cp -p x, -w /usr/bin/dd -p x
+ > Risk Skoru: 7
+
+ > Teknik: Alternatif Ağ Üzerinden Veri Sızdırma / Ağ Değişikliği - Exfiltration Over Other Network Medium (T1011)
+ > Tanım: Veri sızdırmak veya iz gizlemek için ana bilgisayar adının, /etc/hosts dosyasının veya NetworkManager ayarlarının değiştirilmesidir.
+ > Kritik Komutlar: -S sethostname, -w /etc/hosts -p wa, -w /etc/sysconfig/network, -w /etc/network/
+ > Risk Skoru: 8
+
+ > Teknik: Sistem Ağ Keşfi - System Network Configuration Discovery (T1016)
+ > Tanım: Sistemdeki IP adreslerinin, alt ağların, yönlendirme (route) tablolarının ve ARP önbelleğinin keşfedilmesi işlemidir.
+ > Kritik Komutlar: -w /usr/bin/ip -p x, -w /usr/sbin/ifconfig -p x, -w /usr/sbin/route, -w /usr/sbin/arp
+ > Risk Skoru: 5
+
+ > Teknik: Uzaktan Bağlantı Servisleri - Remote Services (T1021)
+ > Tanım: Ağ içerisindeki diğer makinelere erişmek için SSH gibi standart uzaktan yönetim protokollerinin kullanılmasıdır.
+ > Kritik Komutlar: rsyslog.conf içerisinde type=USER_ loglarının SIEM'e yönlendirilmesi
+ > Risk Skoru: 8
+
+ > Teknik: Ağ Paylaşımından Veri Toplama - Data from Network Shared Drive (T1039)
+ > Tanım: Bağlı olan ağ paylaşımları (NFS, SMB vb.) içerisindeki dosyaların okunması ve verilerin toplanmasıdır.
+ > Kritik Komutlar: -w /<mount_path>/ -p r (Bağlı paylaşımlarda salt okunur erişim takibi)
+ > Risk Skoru: 7
+
+ > Teknik: Ağ Dinleme - Network Sniffing (T1040)
+ > Tanım: Ağ trafiğini izlemek, kimlik bilgilerini (parolalar) ve hassas verileri paket yakalama araçlarıyla elde etmektir.
+ > Kritik Komutlar: -S execve -F path=/usr/sbin/tcpdump, /usr/sbin/tshark, /usr/sbin/wireshark
+ > Risk Skoru: 9
+
+ > Teknik: Ağ Bağlantıları Keşfi - System Network Connections Discovery (T1049)
+ > Tanım: Sistemdeki aktif ağ bağlantılarının ve dinleyen portların keşfedilmesi işlemidir.
+ > Kritik Komutlar: -S execve -F path=/usr/sbin/lsof, /usr/bin/netstat, /usr/sbin/ss
+ > Risk Skoru: 5
+
+ > Teknik: Çıkarılabilir Medya Kullanımı - Exfiltration Over Physical / Removable Media (T1052 / T1092)
+ > Tanım: Sistem dışına veri sızdırmak veya zararlı yazılım taşımak için USB gibi fiziksel medyaların (mount) kullanılmasıdır.
+ > Kritik Komutlar: auditctl -a exit,always -F arch=b64 -S mount -S umount2
+ > Risk Skoru: 7
+
+ > Teknik: Sürece Kod Enjeksiyonu - Process Injection (T1055)
+ > Tanım: Zararlı kodları gizlemek veya ayrıcalık yükseltmek için `ptrace` kullanarak çalışan meşru bir belleğe/sürece müdahale edilmesidir.
+ > Kritik Komutlar: -a always,exit -S ptrace -k siem-process-injection
+ > Risk Skoru: 10
+
+ > Teknik: Çalışan Süreçlerin Keşfi - Process Discovery (T1057)
+ > Tanım: Sistemde o an çalışan uygulamaları, servisleri ve güvenlik yazılımlarını tespit etmek için süreç (process) listesinin alınmasıdır.
+ > Kritik Komutlar: -S execve -F path=/bin/ps, /usr/bin/top, /usr/bin/htop, /usr/sbin/iotop
+ > Risk Skoru: 4
+
+ > Teknik: Komut Satırı Arayüzü Kullanımı - Command-Line Interface (T1059)
+ > Tanım: Saldırganın sistemde doğrudan komut satırı kabuğu (bash, sh) üzerinden komut veya zararlı betik çalıştırmasıdır.
+ > Kritik Komutlar: -a exit,always -F arch=b64 -S execve -k siem-cmd-interface
+ > Risk Skoru: 7
+
+ > Teknik: İzlerin Silinmesi (Log Temizleme) - Indicator Removal on Host (T1070)
+ > Tanım: Saldırganın adli bilişim incelemelerini engellemek amacıyla /var/log dizinindeki log dosyalarını silmesi veya taşımasıdır.
+ > Kritik Komutlar: -a always,exit -S rename,rmdir,unlink -F path=/var/log/
+ > Risk Skoru: 9
+
+ > Teknik: Paket Yöneticisi Kullanımı - Third-party Software (T1072)
+ > Tanım: Sisteme üçüncü taraf zararlı araçları veya backdoor'ları kurmak için işletim sisteminin paket yöneticilerinin kullanılmasıdır.
+ > Kritik Komutlar: -w /usr/bin/rpm, /usr/bin/yum, /usr/bin/dpkg, /usr/bin/apt-get
+ > Risk Skoru: 7
+
+ > Teknik: Geçerli Hesapların Kullanımı - Valid Accounts (T1078)
+ > Tanım: Saldırganın yetkisiz işlemleri sanki yetkili biriymiş gibi yapmak için daha önce ele geçirilmiş geçerli (valid) sistem hesaplarını kullanmasıdır.
+ > Kritik Komutlar: -a always,exit -F arch=b64 -S execve -F auid!=0 -F key=siem-valid-accounts
+ > Risk Skoru: 8
+
+ > Teknik: Hesap Keşfi - Account Discovery (T1087)
+ > Tanım: Sistemdeki mevcut kullanıcı ve grupları listelemek için parola ve grup dosyalarının okunmasıdır.
+ > Kritik Komutlar: -a exit,always -F path=/etc/passwd, /etc/shadow, /etc/group
+ > Risk Skoru: 6
+
+ > Teknik: Dosya Silme - File Deletion (T1107)
+ > Tanım: Zararlı yazılım parçalarını, indirilen scriptleri veya oluşturulan verileri yok etmek için dosyaların kalıcı olarak silinmesidir.
+ > Kritik Komutlar: -a always,exit -S rmdir -S unlink -S unlinkat -S rename
+ > Risk Skoru: 7
+
+ > Teknik: Kök Sertifika Kurulumu - Install Root Certificate (T1130)
+ > Tanım: Şifreli SSL/TLS trafiğini okumak (MitM) veya zararlı yazılımları güvenilir göstermek için sisteme kök sertifika eklenmesidir.
+ > Kritik Komutlar: -w /etc/pki/ca-trust/ -p w -F uid!=0
+ > Risk Skoru: 9
+
+ > Teknik: Yeni Hesap Oluşturma - Create Account (T1136)
+ > Tanım: Saldırganın sistemde kalıcılık sağlamak (backdoor) amacıyla kendisine ait yeni bir yerel kullanıcı veya root yetkili hesap oluşturmasıdır.
+ > Kritik Komutlar: -w /etc/passwd -p w -k siem-create-account
+ > Risk Skoru: 8
+
+ > Teknik: Özel Anahtar Hırsızlığı - Private Keys (T1145)
+ > Tanım: SSH bağlantıları veya SSL sertifikalarına ait gizli anahtarların (.pem, .key) okunması ve kopyalanmasıdır.
+ > Kritik Komutlar: -w /home/<user>/.ssh/ -p r, -w /etc/ssl/certs/ -p r, -w /etc/pki/tls/ -p r
+ > Risk Skoru: 10
+
+ > Teknik: Komut Geçmişini Silme - Clear Command History (T1146)
+ > Tanım: Saldırganın hangi komutları çalıştırdığının tespit edilmesini engellemek için `.bash_history` dosyasını silmesi veya boşaltmasıdır.
+ > Kritik Komutlar: -w /root/.bash_history -p w, -S rmdir -S unlink -F path=/root/.bash_history
+ > Risk Skoru: 8
+
+ > Teknik: Çekirdek Modülleri (Rootkit) - Kernel Modules and Extensions (T1215)
+ > Tanım: Sistemin en derinine gizlenmek ve kalıcılık sağlamak için Linux çekirdeğine zararlı modül (LKM Rootkit) yüklenmesidir.
+ > Kritik Komutlar: -S create_module,init_module,delete_module,finit_module
+ > Risk Skoru: 10
+
+ > Teknik: İzin ve Sahiplik Değişikliği - File and Directory Permissions Modification (T1222)
+ > Tanım: Zararlı dosyaları çalıştırılabilir hale getirmek veya korumalı dosyalara erişmek için chmod ve chown komutlarının kullanılmasıdır.
+ > Kritik Komutlar: -S chmod, -S chown, -S fchmod, -S setxattr
+ > Risk Skoru: 7
+
+ > Teknik: Veri Yıkımı (Wiper) - Data Destruction (T1485)
+ > Tanım: İşletim sisteminin çalışmasını durdurmak ve sistemi kullanılamaz hale getirmek için kritik sistem dizinlerindeki verilerin topluca silinmesidir.
+ > Kritik Komutlar: -S rmdir,unlink,renameat -F dir=/etc, /bin, /sbin, /var, /home
+ > Risk Skoru: 10
+
+ > Teknik: Web Sayfası Tahrifatı - Defacement (T1491)
+ > Tanım: Dışarıya hizmet veren web sunucularının (Apache, Nginx vb.) içerik dizinlerinin izinsiz şekilde değiştirilmesidir.
+ > Kritik Komutlar: -w /var/www -p w -F uid!=0
+ > Risk Skoru: 8
+
+ > Teknik: Sistemi Kapatma/Yeniden Başlatma - System Shutdown/Reboot (T1529)
+ > Tanım: Fidye yazılımı veya yıkıcı saldırıların son aşamasında ya da DoS (Hizmet Aksatma) amacıyla işletim sisteminin kapatılmasıdır.
+ > Kritik Komutlar: -S execve -F path=/sbin/reboot, /sbin/init, /sbin/poweroff, /sbin/shutdow
+ > Risk Skoru: 7
+
+ > Teknik: Hesap Erişiminin Kaldırılması - Account Access Removal (T1531)
+ > Tanım: Meşru sistem yöneticilerinin duruma müdahale etmesini engellemek için /etc/passwd ve /etc/shadow dosyalarına müdahale edilerek erişimlerinin kesilmesidir.
+ > Kritik Komutlar: -S all -F path=/etc/passwd -F perm=w -F uid!=0, -F path=/etc/shadow
+ > Risk Skoru: 9

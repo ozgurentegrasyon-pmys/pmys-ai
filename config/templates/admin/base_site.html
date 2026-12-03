@@ -1,0 +1,12 @@
+{% extends "admin/base_site.html" %}
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="/ui/teknik.css">{% endblock %}
+
+{% block nav-breadcrumbs %}
+{% if request.resolver_match.url_name == "password_change" or request.resolver_match.url_name == "password_change_done" %}
+  <nav aria-label="Gezinme yolu">
+    <div class="breadcrumbs"><a href="{% url 'admin:index' %}">Yönetim ana sayfası</a> &rsaquo; Parola değiştirme</div>
+  </nav>
+{% else %}
+  {{ block.super }}
+{% endif %}
+{% endblock %}

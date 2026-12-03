@@ -1,0 +1,339 @@
+=== PARDUS'A ÖZGÜ ARAYÜZ AYARLARI VE ARAÇLARI ===
+Alttaki görselde “mp4” türü filtrelenerek bu uzantıya sahip belgeleri açmak için
+“VLC Ortam Oynatıcısı ” ayarlanmıştır.
+İnternet tarayıcılarımız için de durum aynıdır. Bir “HTML” türündeki sayfayı açmak
+istediğimizde varsayılan İnternet tarayıcımız ile bu sayfa açılacaktır. Bu sayfa uzak
+sunucuda da olabilir ve biz bir tarayıcı ile bu sayfaya erişmek istiyor olabiliriz. Sayfa
+içerisinde türler (video, pdf, image v.b) için tarayıcımızın “ kaydet”, “her zaman sor”,
+“Firefox ile aç” gibi nasıl bir eylem göstereceğini   ayarlayabiliriz. 
+Bir  belgeyi, simgesi  üzerinde
+farenin  sağ  tuşuna  basarak
+gelen  menüden  “ Birlikte  Aç”
+seçeneği  ile,  belge  türünü
+destekleyen  herhangi  bir
+uygulama ile açabiliriz.
+Xfce Ayarlar Editörü
+Xfce Ayarlar Editörü penceresindeki seçenekler ile, şu ana kadar yaptığımız
+görünüm (masaüstü, panel, pencere, simge),  aygıt (klavye, güç, ...) ve sistem
+(erişebilirlik,  bildirim,  ...)  gibi  bir  çok  ayarı  değer  belirtmek  sureti  ile
+gerçekleştirebiliriz.
+
+=== PARDUS SIK KULLANILAN UYGULAMALAR ===
+Bu  simge  ile  uygulama  simgeleri  ve
+uygulama komut satırının görüntülenmesi
+gibi  liste  görünüm  ayarları  ile  görevi
+sonlandırmadan  önce  onay  istenmesi  gibi
+tercihlerimizi ayarlayabiliriz.
+Bir uygulamanın üzerinde sağ tuşa
+basarak  uygulamayı  durdurabilir,
+çalışma  önceliğini  değiştirebilir,
+yazılımsal  sonlandırabilir  ya  da
+direkt  olarak  “öldür”  seçeneği  ile
+çalışmasını kesebiliriz. 
+Xkill  uygulamasını  çalıştırarak  (Ctrl+Alt+Escape)  farenin  sol  tuşu  ile
+tıkladığımız uygulamayı öldürebilir, sağ tuş ile işlemden vazgeçebiliriz.
+Süreç yönetimi için aşağıdaki “Uçbirim” komutlarını da kullanabiliriz.    
+ps, top, htop, bg, fg, jobs, nice, renice, kill, pkill, skill, killall
+
+Pardus Sık Kullanılan UygulamalarPardus Sık Kullanılan Uygulamalar
+Mousepad Metin Editörü
+Mousepad,  Xfce  arayüzü  ile
+birlikte  sistemimizde  kurulu
+olarak  gelen  ve  metin  (text)
+belgeleri oluşturup bu belgeleri hızlıca
+düzenleyebileceğimiz  kullanımı  kolay
+bir editördür. 
+Pinta Resim Editörü
+Pinta,  çizim  yapmak  ve  resim
+düzenlemek  için  ücretsiz,  açık
+kaynaklı  bir  programdır.  Unix,
+GNU/Linux,  Mac,  Windows  ve  BSD
+sistemlerde  görüntü  çizmek  ve işlemek
+için basit ancak  buna karşın güçlü bir
+resim  editörüdür.  Kullanımla  ilgili  daha
+fazla  bilgi  için  https://www.pinta-
+project.com/user-guide  adresine  göz
+atabiliriz.
+
+Çizim
+Bu uygulama, Microsoft Paint 'e
+benzeyen GNOME masaüstünü
+hedefleyen  ücretsiz  bir  temel
+resim  düzenleyicidir.  PNG,  JPEG  ve
+BMP dosyaları desteklenir. 
+maoschanz.github.io/drawing  adresinden  uygulama  bilgilerine  ve  kodlarına
+erişebilirsiniz.
+Ekran Görüntüsü
+Ekran görüntüsü yakalama aracı
+ile,
+•Tüm ekranı,
+•Etkin pencereyi,
+•Belirli bir alanı,
+resim  olarak  panoya  kopyalayabilir,
+imgur  sitesine  aktarabilir  ya  da  dosya
+olarak kaydedebiliriz.
+
+PDF Okuyucu
+GNU/Linux  sistemlerde  PDF  okuma  ve
+düzenleme işlemi için çok fazla uygulama
+bulabiliriz.  “Evince”  PDF  belgelerimizi
+görüntüleme  ve  efektif  bir  biçimde  sunmamızı
+sağlar.  
+
+VLC Medya Oynatıcısı
+Birçok  video  formatında
+dosyayı  oynatabileceğimiz
+oldukça kullanışlı VLC Ortam
+Oynatıcısı ile  yayın yapabilir ya da
+oynatma  listesi  (TV  kanalları  gibi)
+akışı görüntüleyebiliriz.
+Notlar
+Unutmamamız  gereken notları
+yapışkan  notlar  uygulamasına
+girebiliriz. Uygulama penceresi
+denetim menüsünden metin özellikleri
+ve  uygulama  zeminini ayarlayabiliriz.
+Yine  bu  menüden  uygulama
+penceresinin “her zaman üstte ” olması
+ve   “yapışkan  pencere ”  davranış
+ayarını gerçekleştirebiliriz.
+Xsane
+Tarayıcıdan  sistemimize  belge  taramamızı
+sağlayan uygulamadır.
+
+Xfburn
+CD/DVD ortamlarına veri yazmak için kullanabileceğimiz uygulamadır. Bir kalıp
+dosyasını CD/DVD üzerine yazabileceğimiz gibi veri ve müzik diskleri (track)
+oluşturabiliriz.
+Uygulama Bulucu
+Uygulama başlatma  -Whisker-
+menüsündeki arama  işlemi ile
+aynı olup uygulamalara hızlıca
+erişmemizi sağlar.
+
+GIMP Görüntü İşleme Programı
+GNU/Linux  dağıtımları,  OSX,  Windows  gibi  birçok  platform  üzerinde
+kullanabileceğimiz özgür bir görüntü işleme uygulamasıdır.
+GIMP,  grafik  /  görüntü  tasarlama,  fotoğraf  düzenleme  gibi  görevler  için
+kullanabileceğimiz ücretsiz bir yazılımdır.
+GIMP, Pardus ile birlikte sistemimize kurulu olarak gelir.
+Proje sayfası: https://www.gimp.org
+Wiki sayfası: https://wiki.gimp.org
+
+Thunderbird Mail 
+Thunderbird,  kurulumu  ve  özelleştirmesi  kolay,  ücretsiz  bir  e-posta
+uygulamasıdır. Eklentiler, temalar ve daha birçok özellik sayesinde Thunderbird’
+ün görünümünü ve çalışma şeklini anında değiştirebiliriz.
+Takvim eklentisi ile önemli etkinliklerimizi Thunderbird e-postamızla bütünleştirerek
+etkinlik katılımcıları ile paylaşabiliriz.
+Thunderbird, Pardus ile birlikte sistemimize kurulu olarak gelir. İlk açtığımızda bir
+mail hesabı yapılandırmamız için hesap ekleme ekranı gelecektir.
+ 
+
+Birden  fazla  e-posta  hesabımızı  yönetmemiz
+mümkündür.
+Eklediğimiz e-posta hesabında sağ tuşa basarak hesap ayarlarımıza erişebiliriz.
+Bir hesaptan gönderdiğimiz postaların yanıtlarının farklı bir e-posta hesabında
+toplanmasını sağlayabiliriz.
+Gönderilerimizin altına otomatik imza satırı ekleyebiliriz.
+
+POP için sunucu adı ve erişim portu gibi bilgileri sistem yöneticinizden edinebiliriz.
+
+•Bir e-postaya verilen cevapları iletinin gelen kutusu dizininde görüntüleyebiliriz.
+•Gönderdiğimiz  her  iletinin  ilgi  -cc- ve  gizli -bcc-  alanlarına  otomatik  olarak
+yazılacak adresleri belirleyebiliriz.
+•İletilerin otomatik olarak arşivlenmesini sağlayabiliriz.
+“Yeni İleti” butonu ile e-posta oluşturma ekranı açabiliriz...
+ Kime: Araya “,” ler koyarak mail adresleri girebilir ya da “ Görünüm” menüsünden
+adres  defterini  görüntüleyerek  bu  listeden  e-posta  alıcılarını  seçebiliriz.  H atalı
+girdiğimiz adresler kırmızı renkte görünecektir.
+Cc: Bilgi/ilgi alıcıları. E-posta hakkında bilgilendirmek istediğimiz alıcıları bu alana
+girebiliriz.  
+Bcc: Gizli alıcılar. Bu alana girdiğimiz  alıcılar diğer alanlardaki (kime, cc) ve bu
+alandaki (bcc) herhangi bir alıcı tarafından görüntülenemezler.  
+İçerik: E-posta içeriğini HTML gibi de düzenleyebiliriz. Görsel, tablo, bağlantı,
+ifade eklemeleri yapabilir numaralı ve madde imli listeleri kullanabiliriz. Mail içeriğini
+oluştururken farklı dillerde yazım denetimi yapabiliriz.
+Ekler:  E-posta sunucunuzun izin verdiği kapasiteyi aşmayacak şekilde dosya,
+web sayfası, kartvizit(vCard) ekleyebiliriz.
+E-postamız için “ teslimat durumu ” ve “alındı onayı” ekleyebiliriz.
+
+Evolution Mail
+Evolution, GNOME Masaüstü Ortamı için resmi kişisel bilgi yöneticisi ve posta
+istemcisidir.  Pardus  XFCE  arayüzü  ile  de  kullanabileceğimiz  gibi  Windows
+üzerinde de çalışan ücretsiz, açık kaynak GPL lisanslı yazılımdır. 
+ 
+Evolution uygulamasını sistemimize kurmak için Synaptic Paket Yöneticisini ya da
+uçbirim üzerinde apt komutunu kullanabiliriz. (Kullanım detayı için sayfa 123)
+sudo apt install evolution
+Evolution uygulamasının kullanım ve ayarları Thunderbird ile aynıdır.
+
+=== PARDUS UYGULAMALARI (PARDUS'A ÖZGÜ) ===
+Düz metin ya da HTML içerikler oluşturabiliriz. 
+“Göndereni geçersiz kıl ” seçeneği ile tanımlı olan e-posta adresinin haricinde bir
+adresten gönderim yapabiliriz.
+Uçbirim Öykünücüsü
+Bir  pencere  yöneticisi  üzerinde
+kullanabileceğimiz  komut satırı
+editörleri ile -Xfce Terminal gibi- grafik ekran
+üzerinden  yaptığımız  işlemleri  komutlar  ile
+gerçekleştirebiliriz.  Bu  yazılımlar  aynı
+zamanda  konsol,  kabuk,  uçbirim  gibi
+terimlerle  de  ifade  edilebilirler.  Ctrl+Alt+F1
+tuşları ile fiziki konsola düşebilir. Ctrl+Alt+F7
+ile grafik arabirime dönebiliriz. Sayfa 11 deki
+Çekirdek  -Kernel-   ve  Kabuk  -Shell-  
+konusunu inceleyebilirsiniz. 
+
+Pardus UygulamalarıPardus Uygulamaları
+Pardus Hoşgeldin
+Pardus kurulduktan sonra bizi, duvar kağıdı, tema, görüntü, klavye gibi çalışma
+ortamı ayarlarımız için karşılayan yapılandırma sihirbazıdır.
+1. Adım: Tema seçimi
+Açık tema / Koyu tema
+2. Adım: Görüntü ayarları
+Görüntü ölçekleme, panel boyutu, masaüstü simge boyutu
+3. Adım: Klavye ve Dil ayarları
+“Hoşgeldiniz” uygulaması hakkından daha fazla bilgi için sayfa 165 deki Pardus
+Kurulumu sonrasındaki adımları inceleyebilirsiniz.
+Pardus Güç Yönetimi
+Panel üzerindeki “Güç Yöneticisi”
+ile  tanımlı  güç  yapılandırma
+tercihlerinden seçim yapabiliriz.
+
+Pardus Yazılım Merkezi
+Yazılım  Yönetimi  bölümünde  değindiğimiz  Pardus  ile  uygulama  kurma  ve
+kaldırma işlemlerini çok daha kolay gerçekleştirebildiğimiz uygulamadır.
+Uygulamaları  kategorilerine  göre
+listeleyebilir  ya  da  aramak  sureti  ile
+işlem yapmak istediğimiz uygulamaya
+erişebiliriz. Bir uygulamayı kurmadan
+önce boyut, tür, versiyon, lisans gibi
+bilgilerini  görebilir,  uygulamayı
+oylayabilir  ve   uygulama  için  yorum
+girebiliriz. “Yüklü uygulamaları göster ”
+ile uygulamaları filtreleyebiliriz.
+
+Yazılım  merkezinde  bulunmayan  bir  uygulamayı  Pardus  depolarında
+aratabiliriz.
+Bir uygulamayı görüntülediğinizde;
+•Uygulamayı kurma/kaldırma işlemi yapabiliriz.
+
+•Uygulama için oy kullanabiliriz. 
+•Uygulamanın web sitesini ziyaret edebilir e-posta ile iletişime geçebiliriz.
+•Uygulama için yorum girebiliriz.
+Uygulama bilgileri ile ilgili olarak;
+•İndirme sayısı ve puanını görebiliriz.
+•Açıklama ve ekran görüntülerini görebiliriz.
+•Detaylar kategorisinden;
+◦Versiyon,
+◦Lisans,
+◦Boyut,
+◦Tür,
+◦Kategori
+bilgilerini alabiliriz.
+Seçenekler menüsünden “Güncellemeler” seçeneği ile;
+•paket listesi güncelleme,
+•paket yükseltmesi,
+•gereksiz paketlerin kaldırılması
+işlemlerini yapabiliriz.
+
+“Seçenekler” menüsündeki “ Uygulama
+öner”  ile  istediğimiz  bir  programın
+Pardus Yazılım Merkezine  eklenmesi
+için talepte bulunabilirsiniz. 
+“Ayarlar” ile alttaki tercihleri uygulayabiliriz.
+
+Pardus Paket Kurucu
+Uygulama kurma ve kaldırma
+işlemleri ile ilgili sayfa   119 da
+bulunan Paket/Yazılım Yönetimi
+konu  başlığını  inceleyebilirsiniz.
+Edindiğiniz/indirdiğiniz bir .deb paketini
+kurmak için Gdebi ya da Pardus Paket
+Kurucu uygulamaları ile kurabiliriz. Bu
+türdeki (.deb) paketlerin kurulumu için
+Uçbirim  -Terminal- ekranında  apt ya
+da dpkg komutlarını da kullanabiliriz.
+Pardus Disk Kalıbı Yazıcı
+Kalıp  dosyası  (.iso)  seçiminden  sonra
+kalıbın yazılmasını istediğimiz sürücüyü
+seçerek yazdırma işlemini başlatabiliriz.
+Bu  işlemde  seçili  sürücüdeki  bilgilerimizin
+silineceğini unutmamalıyız.
+
+Pardus USB Biçimlendirici
+Pardus  USB  Biçimlendirici  ile
+USB belleklerimizi EXT4, EXFAT,
+FAT32, NTFS tercihlerinden birini
+seçerek biçimlendirebiliriz. Biçimlendirme
+işleminde USB Flash belleğimiz için etiket
+belirleyebilir hızlı/tam biçimleme tercihini
+belirleyebiliriz.  Bu  işlemde  seçili
+sürücüdeki  bilgilerimizin  silineceğini
+unutmamalıyız.
+Pardus Java Kurucu
+Kullandığımız bazı uygulamalar
+sistemimizde  farklı  Java
+versiyonlarının kurulu olmasını
+gerektirebilir.  Java  versiyonlarının
+kolay  kurulumu  için  “ Ayarlar”
+panceresinden “Pardus Java Kurucu ”
+uygulamasına erişebiliriz.
+
+=== PARDUS ETAP UYGULAMALARI ===
+LibreOffice Veritabanı - Base
+Veri  tablolarımız  için  form  oluşturma,  raporlama,  sorgulama,  ilişkilendirme
+işlemlerini gerçekleştirebildiğimiz veritabanı uygulamasıdır.
+
+Pardus ETAP UygulamalarıPardus ETAP Uygulamaları
+ETAP,  okullarımızdaki  etkileşimli  tahtalarda  kullanılmak  üzere  geliştirdiğimiz
+Pardus versiyonudur. KDE masaüstü ile dağıtılan versiyonlarımız ETAP 5.x, GNOME
+masaüstü ile dağıttığımız versiyonlarımız ise ETAP 19, ETAP 21.... şeklindedir.
+ 
+
+Eta Kalem
+Etkileşimli tahtalarda ekran üzerinde (video, resim, pdf) kalem ile anlatım
+yapmamızı sağlayan uygulamadır.
+•Çizgi rengi ayarlanabilir,
+•Kalem çizim kalınlığı ayarlanabilir,
+•Hatalı çizimler silinebilir,
+•Beyaz  tahta  ile  mevcut  anlatımın  üzeri  kapatılarak  farklı  konuya
+değinilip tekrar asıl konuya dönülebilir.
+Detaylı çizim yetenekleri için Pardus Mağaza  uygulamasından “ e-tahta”
+uygulamasını kurabilirsiniz.
+Eta Kayıt
+Eğer etkileşimli tahtamızın İnternet bağlantısı var ve tahtamız daha önce sisteme
+(tahta.etap.org.tr veritabanı) kayıtlı değil ise açılışta “ Eta Kayıt” uygulaması ekrana
+gelecektir. 
+Kurum kodu girildiğinde ekrana kuruma ait il/ilçe/okul bilgileri gelecektir. Bilgiler
+doğru ise “Onayla” butonu ile  tahtamızı tahta veritabanına kaydedebiliriz. İl-ilçe-kurum
+bazında tahtalarımızı tahta.etap.org.tr adresinden izleyebiliriz. 
+Eta Kayıt Doğrulama
+Kurum  olarak  yeri  değişen  tahtalar  için  “Eta  Kayıt  Doğrulama”  ile  bilgi
+güncellemesi yapabiliriz.
+
+“Değiştir” butonu ile il, ilçe, kurum adı bilgilerini güncelleyebilir, “ Kayıt Sil” ile
+veritabanından tahtayı kaldırabiliriz.
+Eta Klavye
+“Ayarlar” tuşu ile  mod (tablet/tam),  renk, dil (tr/us/ara) ve klavye düzenini
+(trF)  değiştirebilir,  metin  alanına dokunduğumuzda klavyenin otomatik açılıp
+açılmamasını sağlayabiliriz.
+Etkileşimli tahtalar çok geniş ekrana sahip olduğundan sanal klavye kullanırken
+yazdığımız  metni  takip   etmekte  zorlanabiliriz.  Bu  sebeple   bastığımız
+karakterler klavyenin başlık çubuğunda görüntülenir. Eğer parola bilgisi giriyorsak başlık
+çubuğundaki karakterleri “ P” butonu ile “***” şeklinde gösterebiliriz.
+
+Eta Ekran Karartma
+Özellikle  soru  çözümlerinde  ekranın  belirli  bölgelerini  karartabilir  ve  kademeli
+olarak açabiliriz.
+Konuşmacı -eğitmen- dikkati kendi üzerine toplamak için tüm
+ekranı karartabilir.
+Eta USB Kayıt
+Her  ne  kadar  “ Eta  Klavye”  parola
+maskeleme  özelliğine  sahip  olsa  da
+etkileşimli  tahtaya  oturum  açarken
+dokunmatik  ekran  klavyesini  kullanmak
+bastığımız  noktalar  görüneceğinden
+parola güvenliğimiz  için uygun değildir.
+

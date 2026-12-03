@@ -1,0 +1,54 @@
+{
+  "id": "ai",
+  "title": "Yapay Zeka",
+  "description": "Cihaz telemetrisi, güvenlik analizi ve sistem yönetimi",
+  "health_path": "/health/",
+  "internal_port": 8000,
+  "worker_commands": [
+    [
+      "python",
+      "manage.py",
+      "run_ai_events"
+    ],
+    [
+      "python",
+      "manage.py",
+      "run_pmys_maintenance"
+    ]
+  ],
+  "requirements": {
+    "native_agent_packages": [
+      "python3-numpy",
+      "python3-psutil",
+      "smartmontools",
+      "tcpdump",
+      "iproute2",
+      "procps",
+      "apt"
+    ],
+    "native_agent_python": [
+      "numpy==2.2.3",
+      "psutil==7.0.0"
+    ],
+    "model_ids": [
+      "sysadmin"
+    ],
+    "server_volumes": [
+      "/app/data"
+    ],
+    "services": [
+      "postgres",
+      "ollama"
+    ],
+    "bundled_model_bytes": 22934291,
+    "embedding_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+  },
+  "environment": {
+    "AI_HOST": "http://ollama:11434",
+    "AI_MODEL": "sysadmin-ai",
+    "AI_TIMEOUT_MULTIPLIER": "1",
+    "AI_MAX_READ_TIMEOUT": "360",
+    "AI_MODEL_DIR": "/app/models",
+    "AI_VECTOR_DIR": "/app/data/vector_db"
+  }
+}
