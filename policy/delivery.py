@@ -1,3 +1,4 @@
+import re
 import uuid
 from datetime import timedelta
 
@@ -13,24 +14,50 @@ from policy.models import Policy, PolicyAssignment, PolicyDelivery, PolicyLog
 def validate_policy(policy):
     parameters = policy.parameters
     if not isinstance(parameters, dict):
-        raise ValidationError("Politika parametreleri bir nesne olmalıdır.")
+        raise ValidationError({"detail": "Politika parametreleri bir nesne olmalıdır."})
+    kind = policy.policy_type.name
+    if kind not in {"auto_lock_screen", "password_expiration_interval"}:
+        raise ValidationError(
+            {"detail": "Bu kural türünü Yapay Zekâ ajanı desteklemiyor."}
+        )
     try:
-        if policy.policy_type.name == "auto_lock_screen":
+        if kind == "auto_lock_screen":
             if not 1 <= int(parameters.get("time", 0)) <= 1440:
                 raise ValueError
-        elif policy.policy_type.name == "password_expiration_interval":
+        else:
             maximum = int(parameters.get("max_days", 90))
             warning = int(parameters.get("warning_before", 7))
             if not 1 <= maximum <= 99999 or not 0 <= warning <= maximum:
                 raise ValueError
-        else:
-            raise ValidationError("Bu politika türü AI ajanı tarafından desteklenmiyor.")
-    except (ValueError, TypeError):
-        raise ValidationError("Politika parametreleri geçersiz.")
+    except (ValueError, TypeError, OverflowError):
+        message = (
+            "Ekran kilidi süresi 1 ile 1440 dakika arasında olmalıdır."
+            if kind == "auto_lock_screen"
+            else "Parola süresi 1 ile 99999 gün arasında olmalı, uyarı günü bu süreyi aşmamalıdır."
+        )
+        raise ValidationError({"detail": message})
+
+
+def validate_recipient(policy, username):
+    if username in {"root", "lightdm", "nobody"}:
+        raise ValidationError(
+            {"detail": f"{username} bir sistem hesabıdır. Bir kullanıcı oturumu seçin."}
+        )
+    if policy.policy_type.name == "password_expiration_interval" and not re.fullmatch(
+        r"[a-z_][a-z0-9_-]*[$]?", username
+    ):
+        raise ValidationError(
+            {
+                "detail": f"{username} için parola süresi atanamadı. Ad küçük harf veya alt çizgiyle başlamalıdır. Devamında küçük harf, rakam, alt çizgi veya kısa çizgi kullanılabilir. Sonda dolar işareti bulunabilir."
+            }
+        )
 
 
 @transaction.atomic
 def queue_user_policies(user, client=None, retry_failed=False):
+    if not user.is_active:
+        PolicyDelivery.objects.filter(user=user, status="queued").delete()
+        return
     policies = list(
         Policy.objects.filter(Q(users=user) | Q(assignments__assigned_to=user))
         .select_related("policy_type")
@@ -87,8 +114,10 @@ def queue_user_policies(user, client=None, retry_failed=False):
 def synchronize_user_assignments(user):
     policy_ids = list(user.policies.values_list("id", flat=True))
     PolicyAssignment.objects.filter(assigned_to=user).exclude(policy_id__in=policy_ids).delete()
-    for policy_id in policy_ids:
-        PolicyAssignment.objects.get_or_create(assigned_to=user, policy_id=policy_id)
+    existing = set(PolicyAssignment.objects.filter(assigned_to=user).values_list("policy_id", flat=True))
+    PolicyAssignment.objects.bulk_create(
+        [PolicyAssignment(assigned_to=user, policy_id=pk) for pk in policy_ids if pk not in existing]
+    )
     queue_user_policies(user, retry_failed=True)
 
 
@@ -103,6 +132,9 @@ def process_next_policy_delivery():
     )
     if not delivery:
         return False
+    if not delivery.user.is_active or delivery.user.username != delivery.payload.get("username"):
+        delivery.delete()
+        return True
     if not delivery.client.users_logged_in.filter(pk=delivery.user_id).exists():
         delivery.retry_at = now() + timedelta(seconds=30)
         delivery.save(update_fields=["retry_at", "updated_at"])

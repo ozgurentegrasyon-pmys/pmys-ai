@@ -1,5 +1,5 @@
 import json
-from uuid import UUID, uuid5, NAMESPACE_URL
+from uuid import UUID
 
 from django.db import connection, transaction
 from django.http import JsonResponse
@@ -74,10 +74,16 @@ def store_event(client, event_id, payload):
 def heartbeat(request):
     try:
         data = read_payload(request)
-        inventory = data.get("inventory") or {}
-        telemetry = data.get("telemetry") or {}
+        inventory = data.get("inventory", {})
+        telemetry = data.get("telemetry", {})
         if not isinstance(inventory, dict) or not isinstance(telemetry, dict):
             raise ValueError("Inventory and telemetry must be objects")
+        if any(
+            not isinstance(inventory[field], str)
+            for field in ("hostname", "ip_address", "mac_address")
+            if field in inventory
+        ):
+            raise ValueError("Invalid device inventory")
         events = telemetry.get("events", [])
         if not isinstance(events, list) or len(events) > 250:
             raise ValueError("At most 250 telemetry events are accepted")
@@ -88,11 +94,12 @@ def heartbeat(request):
                     "hostname": inventory.get("hostname", ""),
                     "ip_address": inventory.get("ip_address", ""),
                     "stats": telemetry.get("stats", {}),
-                }
+                },
+                device_id=data["device_id"],
             )
-            client.pmys_device_id = data["device_id"]
-            client.mac_address = str(inventory.get("mac_address", ""))[:200]
-            client.save(update_fields=["pmys_device_id", "mac_address"])
+            if "mac_address" in inventory:
+                client.mac_address = inventory["mac_address"].lower()[:200]
+                client.save(update_fields=["mac_address"])
             if "users" in inventory:
                 from django.apps import apps
                 from user.models import User
@@ -107,15 +114,18 @@ def heartbeat(request):
                     )
                 ):
                     raise ValueError("Users must contain valid account names")
-                users = [
-                    User.objects.get_or_create(
-                        username=name,
-                        defaults={
-                            "email": f"{uuid5(NAMESPACE_URL, name)}@devices.pmys.invalid"
-                        },
-                    )[0]
-                    for name in set(usernames)
-                ]
+                if data.get("shared_directory") is True:
+                    users = list(User.objects.filter(username__in=usernames))
+                else:
+                    users = [
+                        User.objects.get_or_create(
+                            username=name,
+                            defaults={
+                                "email": User.session_email(name)
+                            },
+                        )[0]
+                        for name in set(usernames)
+                    ]
                 client.users_logged_in.set(users)
                 for user in users:
                     apps.get_app_config("client").publish_user_policies(

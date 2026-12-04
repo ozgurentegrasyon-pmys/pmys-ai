@@ -176,3 +176,72 @@ class PolicyDeliveryTests(GatewayTestCase):
         self.assertEqual(response.status_code, 400)
         self.policy.refresh_from_db()
         self.assertEqual(self.policy.parameters, {"time": 5})
+
+    @patch("policy.delivery.publish_agent_command")
+    def test_inactive_user_keeps_assignment_without_receiving_work(self, publish):
+        self.assertEqual(self.assign().status_code, 201)
+        self.assertTrue(PolicyDelivery.objects.filter(status="queued").exists())
+        path = f"/user/users/{self.owner.pk}/"
+        response = self.client.patch(
+            path, {"is_active": False}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(process_next_policy_delivery())
+        self.assertTrue(
+            PolicyAssignment.objects.filter(assigned_to=self.owner).exists()
+        )
+        self.assertFalse(PolicyDelivery.objects.exists())
+        response = self.client.patch(
+            path, {"is_active": True}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(PolicyDelivery.objects.filter(status="queued").exists())
+        User.objects.filter(pk=self.owner.pk).update(is_active=False)
+        self.assertTrue(process_next_policy_delivery())
+        self.assertFalse(PolicyDelivery.objects.exists())
+        publish.assert_not_called()
+
+    def test_renamed_user_needs_a_matching_session_before_another_delivery(self):
+        self.assertEqual(self.assign().status_code, 201)
+        response = self.client.patch(
+            f"/user/users/{self.owner.pk}/",
+            {"username": "renamed"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(self.device.users_logged_in.filter(pk=self.owner.pk).exists())
+        self.assertFalse(PolicyDelivery.objects.exists())
+        payload = {"device_id": str(self.device_id), "inventory": {"users": ["alice"]}}
+        heartbeat = "/internal/agent/heartbeat"
+        self.assertEqual(
+            self.client.post(
+                heartbeat, payload, content_type="application/json"
+            ).status_code,
+            200,
+        )
+        self.assertFalse(PolicyDelivery.objects.exists())
+        payload["inventory"]["users"] = ["renamed"]
+        self.assertEqual(
+            self.client.post(
+                heartbeat, payload, content_type="application/json"
+            ).status_code,
+            200,
+        )
+        self.assertEqual(PolicyDelivery.objects.get().payload["username"], "renamed")
+
+    def test_shared_directory_keeps_legacy_policies_without_creating_accounts(self):
+        self.device.users_logged_in.clear()
+        self.assertEqual(self.assign().status_code, 201)
+        response = self.client.post(
+            "/internal/agent/heartbeat",
+            {
+                "device_id": str(self.device_id),
+                "inventory": {"users": ["alice", "local-only"]},
+                "shared_directory": True,
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(list(self.device.users_logged_in.all()), [self.owner])
+        self.assertFalse(User.objects.filter(username="local-only").exists())
+        self.assertEqual(PolicyDelivery.objects.get().user, self.owner)

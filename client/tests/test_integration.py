@@ -75,6 +75,48 @@ class IntegrationTests(GatewayTestCase):
             self.client.get("/client/clients/", HTTP_X_PMYS_USER="").status_code, 403
         )
 
+    def test_central_identity_survives_rename_and_separates_historical_devices(self):
+        legacy = Client.objects.create(uuid=self.device_id, hostname="pardus-test")
+        ClientLog.objects.create(client=legacy, action="archived")
+        self.assertEqual(self.heartbeat().status_code, 200)
+        active = Client.objects.get(pmys_device_id=self.device_id)
+        self.assertNotEqual(active.pk, legacy.pk)
+        self.assertNotEqual(active.uuid, legacy.uuid)
+        self.payload["inventory"]["hostname"] = "yeniden-adlandirildi"
+        self.assertEqual(self.heartbeat().status_code, 200)
+        active.refresh_from_db()
+        self.assertEqual(active.hostname, "yeniden-adlandirildi")
+        self.payload["device_id"] = str(uuid.uuid4())
+        self.assertEqual(self.heartbeat().status_code, 200)
+        self.assertEqual(Client.objects.filter(hostname=active.hostname).count(), 2)
+        self.assertEqual(ClientLog.objects.get(action="archived").client_id, legacy.pk)
+        self.assertFalse(Client.objects.exclude(pk=legacy.pk).filter(pmys_device_id=None).exists())
+
+    def test_gateway_cannot_change_device_identity_or_fake_a_session(self):
+        self.assertEqual(self.heartbeat().status_code, 200)
+        path = f"/client/clients/{self.device_id}/"
+        for field, value in (
+            ("pmys_device_id", str(uuid.uuid4())),
+            ("users_logged_in", []),
+            ("uuid", "other"),
+        ):
+            with self.subTest(field=field):
+                self.assertEqual(
+                    self.client.patch(
+                        path, {field: value}, content_type="application/json"
+                    ).status_code,
+                    400,
+                )
+        self.assertEqual(self.client.delete(path).status_code, 405)
+        self.assertEqual(self.client.post("/client/clients/", {"uuid": "manual"}).status_code, 405)
+        response = self.client.patch(
+            path, {"description": "Laboratuvar"}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            Client.objects.get(pmys_device_id=self.device_id).description, "Laboratuvar"
+        )
+
     def test_heartbeat_registers_central_uuid_and_deduplicates_events(self):
         self.assertEqual(self.heartbeat().status_code, 200)
         self.assertEqual(self.heartbeat().status_code, 200)

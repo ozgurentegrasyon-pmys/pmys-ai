@@ -1,3 +1,5 @@
+from uuid import NAMESPACE_URL, uuid5
+
 from django.db import models
 from policy import models as policy_models
 
@@ -11,6 +13,10 @@ class User(models.Model):
     last_login = models.DateTimeField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
     date_joined = models.DateTimeField(auto_now_add=True)
+
+    @staticmethod
+    def session_email(username):
+        return f"{uuid5(NAMESPACE_URL, username)}@devices.pmys.invalid"
 
     def __str__(self):
         return self.username

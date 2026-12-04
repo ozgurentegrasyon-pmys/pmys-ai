@@ -1,4 +1,5 @@
 import os
+from uuid import uuid4
 from django.db import transaction
 from django.utils.timezone import now
 from client.models import Client, ClientLog
@@ -18,7 +19,7 @@ def get_offline_timeout_seconds():
 
 
 @transaction.atomic
-def process_heartbeat(data):
+def process_heartbeat(data, *, device_id=None):
     if not isinstance(data, dict):
         raise ValueError("heartbeat_payload_must_be_an_object")
     client_uuid = str(data.get("uuid") or "").strip()
@@ -36,7 +37,18 @@ def process_heartbeat(data):
         defaults["ip_address"] = ip_address[:200]
     if stats:
         defaults["system_info"] = stats
-    client, created = Client.objects.update_or_create(uuid=client_uuid[:200], defaults=defaults)
+    if device_id is None:
+        client, created = Client.objects.update_or_create(uuid=client_uuid[:200], defaults=defaults)
+    else:
+
+        def local_uuid():
+            return str(uuid4()) if Client.objects.filter(uuid=device_id).exists() else device_id
+
+        client, created = Client.objects.update_or_create(
+            pmys_device_id=device_id,
+            defaults=defaults,
+            create_defaults={**defaults, "uuid": local_uuid},
+        )
     if stats:
         ClientLog.objects.create(
             client=client,

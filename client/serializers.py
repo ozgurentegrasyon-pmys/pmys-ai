@@ -11,6 +11,32 @@ class ClientSerializer(serializers.ModelSerializer):
     class Meta:
         model = Client
         fields = "__all__"
+        read_only_fields = [
+            "uuid",
+            "pmys_device_id",
+            "hostname",
+            "ip_address",
+            "mac_address",
+            "users_logged_in",
+            "created_at",
+            "last_seen",
+            "status",
+            "is_active",
+            "system_info",
+        ]
+
+    def validate(self, attrs):
+        if set(self.initial_data).intersection(self.Meta.read_only_fields):
+            raise serializers.ValidationError(
+                "Cihaz kimliği, envanter ve oturum bilgileri ajan tarafından güncellenir."
+            )
+        return attrs
+
+    def update(self, instance, validated_data):
+        if "description" in validated_data:
+            instance.description = validated_data["description"]
+            instance.save(update_fields=["description"])
+        return instance
 
 
 class ClientLogSerializer(serializers.ModelSerializer):

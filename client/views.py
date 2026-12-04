@@ -24,34 +24,11 @@ logger = logging.getLogger(__name__)
 
 
 class ClientViewSet(viewsets.ModelViewSet):
-    queryset = Client.objects.prefetch_related("users_logged_in").order_by("hostname")
+    queryset = Client.objects.prefetch_related("users_logged_in").order_by("hostname", "pk")
     serializer_class = ClientSerializer
     lookup_field = "uuid"
 
-    def create(self, request, *args, **kwargs):
-        uuid = request.data.get("uuid")
-        ip_address = request.data.get("ip_address", "")
-        if not uuid:
-            return Response(
-                {"error": "UUID is required"}, status=status.HTTP_400_BAD_REQUEST
-            )
-        client, created = Client.objects.update_or_create(
-            uuid=uuid,
-            defaults={
-                "ip_address": ip_address,
-                "mac_address": request.data.get("mac_address", ""),
-                "hostname": request.data.get("hostname", ""),
-                "description": request.data.get("description", ""),
-                "status": "Online",
-                "is_active": True,
-                "system_info": request.data.get("system_info", {}),
-            },
-        )
-        serializer = self.get_serializer(client)
-        return Response(
-            serializer.data,
-            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
-        )
+    http_method_names = ["get", "put", "patch", "head", "options"]
 
 
 class ClientLogViewSet(viewsets.ReadOnlyModelViewSet):

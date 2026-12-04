@@ -14,4 +14,9 @@ def api_exception_handler(exc, context):
             extra={"view": view.__class__.__name__ if view else None},
         )
         return Response({"error": str(exc)}, status=503)
-    return exception_handler(exc, context)
+    response = exception_handler(exc, context)
+    if response is not None and isinstance(response.data, dict):
+        detail = response.data.get("detail")
+        if isinstance(detail, list) and len(detail) == 1 and isinstance(detail[0], str):
+            response.data["detail"] = str(detail[0])
+    return response

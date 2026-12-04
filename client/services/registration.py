@@ -9,7 +9,7 @@ def register_agent(data):
     mac_address = str(data.get("mac_address") or "").strip().lower()
     client = None
     if mac_address:
-        client = Client.objects.select_for_update().filter(mac_address=mac_address).first()
+        client = Client.objects.select_for_update().filter(pmys_device_id__isnull=True, mac_address=mac_address).first()
     defaults = {
         "hostname": str(data.get("hostname") or "")[:200],
         "ip_address": str(data.get("ip_address") or "")[:200],
