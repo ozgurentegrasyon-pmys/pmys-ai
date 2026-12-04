@@ -1,3 +1,4 @@
+import asyncio
 import requests
 import logging
 import json
@@ -7,6 +8,7 @@ import os
 import threading
 import time
 from .services.model_profile import read_model_profile
+from .chat_stream import ChatOutput, read_chat
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -181,6 +183,12 @@ class AIService:
             "Content-Type": "application/json",
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         }
+        if system_message:
+            total = min(float(timeout) * self.timeout_multiplier, self.max_read_timeout, 180.0)
+            return asyncio.run(read_chat(
+                url, payload, headers, connect=self.connect_timeout,
+                first=min(total, 90.0), idle=min(total, 30.0), total=total,
+            ))
         try:
             logger.info(
                 f" AI İSTEĞİ: {self.host} (Model: {self.model}, JSON Modu: {json_mode})"
@@ -298,7 +306,30 @@ class AIService:
     def chat_with_admin(self, user_message, system_stats=None):
         import re
 
-        self.ensure_available()
+        context = {}
+        for field in ("cpu_usage", "ram_usage", "disk_usage", "swap_usage", "uptime_hours", "network_io_mb"):
+            value = (system_stats or {}).get(field)
+            if type(value) in (float, int) and math.isfinite(value):
+                context[field] = value
+        for field in ("Hostname", "Durum"):
+            value = (system_stats or {}).get(field)
+            if isinstance(value, str):
+                context[field] = value[:255]
+        def unavailable(message):
+            labels = {"cpu_usage": "CPU", "ram_usage": "RAM", "disk_usage": "disk", "swap_usage": "takas"}
+            readings = [f"{name} %{context[key]:g}" for key, name in labels.items() if key in context]
+            if "uptime_hours" in context:
+                readings.append(f"çalışma süresi {context['uptime_hours']:g} saat")
+            if "network_io_mb" in context:
+                readings.append(f"ağ trafiği {context['network_io_mb']:g} MB/sn")
+            if readings:
+                message += " Son bildirilen cihaz ölçümleri (model yorumu değildir): " + ", ".join(readings) + "."
+            return AIServiceUnavailable(message)
+
+        try:
+            self.ensure_available()
+        except AIServiceUnavailable as exc:
+            raise unavailable(str(exc)) from exc
         is_ui_question = False
         ui_keywords = [
             "sitede",
@@ -320,15 +351,6 @@ class AIService:
         else:
             instructions = "Pardus/Linux sorusuna Türkçe ve doğrudan yanıt ver. Kullanıcı açıkça istemedikçe komut yazma. İstenen yanıt biçimine uy. En fazla üç kısa cümle kullan."
             context_text = ""
-        context = {}
-        for field in ("cpu_usage", "ram_usage", "disk_usage", "swap_usage", "uptime_hours", "network_io_mb"):
-            value = (system_stats or {}).get(field)
-            if type(value) in (float, int) and math.isfinite(value):
-                context[field] = value
-        for field in ("Hostname", "Durum"):
-            value = (system_stats or {}).get(field)
-            if isinstance(value, str):
-                context[field] = value[:255]
         if context:
             context_text += "İstemcinin bildirdiği veriler: " + json.dumps(context, ensure_ascii=False, separators=(",", ":")) + "\n"
         cpu_profile = self.timeout_multiplier > 1
@@ -336,15 +358,27 @@ class AIService:
             context_text + user_message, json_mode=False, system_message=instructions,
             timeout=120 if cpu_profile else 90, num_predict=96 if cpu_profile else 192
         )
-        if not raw_response:
-            return {"response": "Yanıt alınamadı."}
-        raw_response = re.sub(
-            "<think>.*?</think>", "", raw_response, flags=re.IGNORECASE | re.DOTALL
-        )
-        raw_response = re.sub(
-            "<think>.*", "", raw_response, flags=re.IGNORECASE | re.DOTALL
-        )
-        return {"response": raw_response.strip() or "Yanıt alınamadı."}
+        reason = raw_response.reason if isinstance(raw_response, ChatOutput) else "complete"
+        text = raw_response.text if isinstance(raw_response, ChatOutput) else (raw_response or "")
+        text = re.sub(r"<think>.*?(?:</think>|$)", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
+        if not any(char.isalnum() for char in text):
+            failures = {
+                "startup": "Model ilk metni bekleme süresi içinde göndermedi.",
+                "deadline": "Toplam bekleme süresinde kullanılabilir model yanıtı alınamadı.",
+                "upstream_error": "Model hizmetinden yanıt alınamadı.",
+            }
+            raise unavailable(failures.get(reason, "Model kullanılabilir bir yanıt üretmedi."))
+        if reason != "complete":
+            labels = {
+                "length": "modelin yanıt uzunluğu sınırına ulaşıldı",
+                "deadline": "toplam bekleme süresi doldu",
+                "idle": "model yeni metin göndermeyi durdurdu",
+                "early_end": "model bağlantısı erken kapandı",
+                "upstream_error": "model bağlantısı kesildi",
+            }
+            label = labels.get(reason, "model yanıtı tamamlanmadı")
+            return {"response": f"Kısmi model yanıtı ({label}): {text}", "partial": True, "reason": reason}
+        return {"response": text}
 
     def optimize_policy(self, config_content, config_type="Linux Config"):
         prompt = f'\n        Sen uzman bir Pardus ve Siber Güvenlik (Blue Team) uzmanısın.\n        Aşağıdaki {config_type} (Konfigürasyon) dosyasını incele. \n        Güvenlik açıklarını, gereksiz açık portları veya zayıf ayarları tespit et ve daha güvenli hale getirmek için optimize et.\n        \n        DOSYA İÇERİĞİ:\n        {config_content}\n\n        AŞAĞIDAKİ JSON FORMATININ DIŞINA ASLA ÇIKMA, YALNIZCA JSON VER:\n        {{\n            "guvenlik_skoru": "1-10 arası bir puan",\n            "zayifliklar": ["Zayıflık 1", "Zayıflık 2"],\n            "oneriler": ["Şu satırı şu şekilde değiştir: ..."],\n            "optimize_edilmis_kod": "Eğer mümkünse düzeltilmiş konfigürasyon metni"\n        }}\n        '
