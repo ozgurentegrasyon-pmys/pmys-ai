@@ -139,18 +139,29 @@ class ChatStreamApiTests(GatewayTestCase):
         self.assertIn("model yorumu değildir", result.json()["error"])
 
     @patch("client.ai_service.read_chat")
-    def test_cpu_chat_stops_within_three_minutes_and_keeps_original_payload(
+    def test_cpu_chat_uses_its_configured_budget_and_keeps_original_payload(
         self, stream
     ):
         service = AIService()
         service.timeout_multiplier = 3
+        service.max_read_timeout = 360
         with patch.object(service, "ensure_configured"):
             service._send_request_to_colab(
                 "Tam soru", timeout=120, system_message="Rehber"
             )
-        self.assertEqual(stream.await_args.kwargs["total"], 180)
-        self.assertEqual(stream.await_args.kwargs["first"], 90)
-        self.assertEqual(stream.await_args.kwargs["idle"], 30)
+        self.assertEqual(stream.await_args.kwargs["total"], 360)
+        self.assertEqual(stream.await_args.kwargs["first"], 360)
+        self.assertEqual(stream.await_args.kwargs["idle"], 360)
         self.assertEqual(
             stream.await_args.args[1]["messages"][-1]["content"], "Tam soru"
         )
+
+    @patch("client.ai_service.read_chat")
+    def test_cpu_chat_respects_a_shorter_administrator_timeout(self, stream):
+        service = AIService()
+        service.timeout_multiplier = 3
+        service.max_read_timeout = 42
+        with patch.object(service, "ensure_configured"):
+            service._send_request_to_colab("Soru", timeout=120, system_message="Rehber")
+        limits = stream.await_args.kwargs
+        self.assertEqual((limits["first"], limits["idle"], limits["total"]), (42, 42, 42))

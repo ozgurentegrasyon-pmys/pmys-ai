@@ -184,10 +184,13 @@ class AIService:
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         }
         if system_message:
-            total = min(float(timeout) * self.timeout_multiplier, self.max_read_timeout, 180.0)
+            budget = min(float(timeout) * self.timeout_multiplier, self.max_read_timeout)
+            cpu_profile = self.timeout_multiplier > 1
+            total = budget if cpu_profile else min(budget, 180.0)
             return asyncio.run(read_chat(
                 url, payload, headers, connect=self.connect_timeout,
-                first=min(total, 90.0), idle=min(total, 30.0), total=total,
+                first=total if cpu_profile else min(total, 90.0),
+                idle=total if cpu_profile else min(total, 30.0), total=total,
             ))
         try:
             logger.info(
