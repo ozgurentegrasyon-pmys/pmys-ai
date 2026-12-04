@@ -153,7 +153,7 @@ class AIService:
             return content
 
     def _send_request_to_colab(
-        self, prompt, json_mode=False, timeout=120, num_predict=None
+        self, prompt, json_mode=False, timeout=120, num_predict=None, system_message=None
     ):
         self.ensure_configured()
         url = f"{self.host}/api/chat"
@@ -172,6 +172,8 @@ class AIService:
                 **self.sampling,
             },
         }
+        if system_message:
+            payload["messages"].insert(0, {"role": "system", "content": system_message})
         if json_mode:
             payload["format"] = "json"
         headers = {
@@ -310,48 +312,39 @@ class AIService:
         ]
         if any((word in user_message.lower() for word in ui_keywords)):
             is_ui_question = True
-        rag_context = ""
         if is_ui_question:
             rag = self._get_rag()
-            if rag:
-                rag_context = rag.get_context(user_message.lower(), k=3)
-            prompt = f'Sen PMYS Rehberisin. Yanıtların çok kısa (en fazla 2 cümle) ve doğrudan olmalı.\n\n[ARAYÜZ REHBERİ BİLGİSİ]\n{rag_context}\n\n[TALİMAT]\n1. Kullanıcıya sadece özelliğin yerini dökümandaki bilgiye göre söyle.\n2. ASLA terminal komutu verme. ASLA "Hata", "Dosya bulunamadı" gibi yorumlar yapma.\n3. Gereksiz giriş yapmadan (Örn: "Soru şudur") doğrudan cevaba geç.\n\nSoru: {user_message}\nYanıt:'
+            guide = rag.get_context(user_message.lower(), k=3) if rag else ""
+            instructions = "PMYS rehberine göre özelliğin yerini kısaca anlat. Terminal komutu verme."
+            context_text = f"PMYS rehberi: {guide}\n"
         else:
-            prompt = f'Sen uzman bir Pardus/Linux asistanısın. Yanıtların kısa (en fazla 3 cümle) ve özet olmalı.\n\n[DÖKÜMAN]\n{rag_context}\n\n[TALİMAT]\n1. Teknik bir çözüm sunarken sadece en önemli adımı yaz. \n2. "Kök Neden", "Çözüm" gibi başlıklar kullanma. Maddeler halinde yaz.\n3. Düşünce balonlarını sızdırma.\n\nSoru: {user_message}\nTeknik Yanıt:'
+            instructions = "Pardus/Linux sorusuna Türkçe ve doğrudan yanıt ver. Kullanıcı açıkça istemedikçe komut yazma. İstenen yanıt biçimine uy. En fazla üç kısa cümle kullan."
+            context_text = ""
+        context = {}
+        for field in ("cpu_usage", "ram_usage", "disk_usage", "swap_usage", "uptime_hours", "network_io_mb"):
+            value = (system_stats or {}).get(field)
+            if type(value) in (float, int) and math.isfinite(value):
+                context[field] = value
+        for field in ("Hostname", "Durum"):
+            value = (system_stats or {}).get(field)
+            if isinstance(value, str):
+                context[field] = value[:255]
+        if context:
+            context_text += "İstemcinin bildirdiği veriler: " + json.dumps(context, ensure_ascii=False, separators=(",", ":")) + "\n"
+        cpu_profile = self.timeout_multiplier > 1
         raw_response = self._send_request_to_colab(
-            prompt, json_mode=False, timeout=90, num_predict=192
+            context_text + user_message, json_mode=False, system_message=instructions,
+            timeout=120 if cpu_profile else 90, num_predict=96 if cpu_profile else 192
         )
         if not raw_response:
-            return {"response": " Yanıt alınamadı."}
+            return {"response": "Yanıt alınamadı."}
         raw_response = re.sub(
             "<think>.*?</think>", "", raw_response, flags=re.IGNORECASE | re.DOTALL
         )
         raw_response = re.sub(
             "<think>.*", "", raw_response, flags=re.IGNORECASE | re.DOTALL
         )
-        patterns = [
-            "(?i)^(Soru|Yanıt|Cevap|Teşhis|Düzeltme|Teknik Yanıt|Özet|Analiz|Kullanıcı).*[:：-]",
-            "(?i).*konum(u)?\\s+belirlenmemiştir.*",
-            "(?i).*bulunmamaktadır.*",
-            "(?i).*sorun yaşanıyor.*",
-            "(?i).*hata alınıyor.*",
-            "(?i).*belirtilen yolda.*",
-            "(?i).*gösteriyor.*",
-            "(?i)#.*",
-            "\\*\\*.*\\*\\*.*[:：]",
-        ]
-        for p in patterns:
-            raw_response = re.sub(p, "", raw_response)
-        raw_response = re.sub(
-            "```(bash|python|sh|json)?", "", raw_response, flags=re.IGNORECASE
-        )
-        raw_response = raw_response.replace("```", "").replace("#", "").strip()
-        final_text = " ".join(raw_response.split())
-        if not final_text:
-            final_text = (
-                "Navigasyon menüsünü kullanarak ilgili özelliğe erişebilirsiniz."
-            )
-        return {"response": final_text}
+        return {"response": raw_response.strip() or "Yanıt alınamadı."}
 
     def optimize_policy(self, config_content, config_type="Linux Config"):
         prompt = f'\n        Sen uzman bir Pardus ve Siber Güvenlik (Blue Team) uzmanısın.\n        Aşağıdaki {config_type} (Konfigürasyon) dosyasını incele. \n        Güvenlik açıklarını, gereksiz açık portları veya zayıf ayarları tespit et ve daha güvenli hale getirmek için optimize et.\n        \n        DOSYA İÇERİĞİ:\n        {config_content}\n\n        AŞAĞIDAKİ JSON FORMATININ DIŞINA ASLA ÇIKMA, YALNIZCA JSON VER:\n        {{\n            "guvenlik_skoru": "1-10 arası bir puan",\n            "zayifliklar": ["Zayıflık 1", "Zayıflık 2"],\n            "oneriler": ["Şu satırı şu şekilde değiştir: ..."],\n            "optimize_edilmis_kod": "Eğer mümkünse düzeltilmiş konfigürasyon metni"\n        }}\n        '

@@ -147,7 +147,6 @@ def admin_chatbot_view(request):
             else:
                 system_stats = {"Durum": "Sistemde aktif ajan bulunamadı."}
         ai = AIService()
-        logger.info(f" Chatbot Context (AI'ya giden): {system_stats}")
         result = ai.chat_with_admin(message, system_stats)
         return Response(result)
     except AIServiceUnavailable as e:

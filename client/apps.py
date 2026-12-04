@@ -596,7 +596,7 @@ class ClientConfig(AppConfig):
                                 f" ŞÜPHELİ NETWORK FLOW: {client.hostname} | process={process_name} | remote={remote_ip} | confidence={confidence}"
                             )
         elif action == "disk_forecast_check":
-            from client.adaptive_disk import get_disk_forecast
+            from client.adaptive_disk import capacity_warning_text, get_disk_forecast
 
             stats = data.get("details", {})
             if client and isinstance(stats, dict):
@@ -635,24 +635,24 @@ class ClientConfig(AppConfig):
                             current_usage = stats.get("current_usage")
                             growth = result.get("growth_gb_per_day")
                             r2 = result.get("r2_score")
-                            detay = f"Disk kapasite uyarısı! '{partition}' bölümü şu anda %{current_usage} dolu. Son {result.get('history_days')} günlük gerçek kullanım trendine göre disk kullanımı yaklaşık {growth} GB/gün artıyor ve mevcut trend devam ederse diskin yaklaşık {days_left} gün içinde dolması bekleniyor."
+                            details = {
+                                "alert_type": "disk_capacity_prediction",
+                                "partition": partition,
+                                "current_usage": current_usage,
+                                "days_remaining": days_left,
+                                "growth_gb_per_day": growth,
+                                "trend_r2": r2,
+                                "history_days": result.get("history_days"),
+                                "hourly_points": result.get("hourly_points"),
+                                "forecast_source": result.get("source"),
+                                "action_taken": False,
+                                "risk_score": 5,
+                            }
+                            details["reason"] = capacity_warning_text(details)
                             ClientLog.objects.create(
                                 client=client,
                                 action="SYSTEM_WARNING",
-                                details={
-                                    "alert_type": "disk_capacity_prediction",
-                                    "reason": detay,
-                                    "partition": partition,
-                                    "current_usage": current_usage,
-                                    "days_remaining": days_left,
-                                    "growth_gb_per_day": growth,
-                                    "trend_r2": r2,
-                                    "history_days": result.get("history_days"),
-                                    "hourly_points": result.get("hourly_points"),
-                                    "forecast_source": result.get("source"),
-                                    "action_taken": False,
-                                    "risk_score": 5,
-                                },
+                                details=details,
                             )
                             logger.info(
                                 f" DİSK ÖNGÖRÜSÜ: {client.hostname} | {partition} | {days_left} gün | growth={growth} GB/day"

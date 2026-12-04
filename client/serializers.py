@@ -14,6 +14,15 @@ class ClientSerializer(serializers.ModelSerializer):
 
 
 class ClientLogSerializer(serializers.ModelSerializer):
+    def to_representation(self, instance):
+        from .adaptive_disk import capacity_warning_text
+
+        data = super().to_representation(instance)
+        details = data.get("details")
+        if data.get("action") == "SYSTEM_WARNING" and isinstance(details, dict) and details.get("alert_type") == "disk_capacity_prediction":
+            data["details"] = {**details, "reason": capacity_warning_text(details)}
+        return data
+
     client_uuid = serializers.CharField(source="client.uuid", read_only=True)
     client_hostname = serializers.CharField(source="client.hostname", read_only=True)
 

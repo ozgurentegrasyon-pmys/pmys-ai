@@ -98,6 +98,45 @@ class CpuBudgetTests(SimpleTestCase):
 
 class ChatContextTests(SimpleTestCase):
     @patch.object(AIService, "ensure_available")
+    @patch.object(AIService, "_send_request_to_colab", return_value="Ölçüm yüksek kullanımı gösteriyor.")
+    def test_selected_metrics_and_full_question_reach_model_without_unrelated_inventory(self, send, available):
+        question = "Seçili istemcinin ölçümünü değerlendir. " * 12 + "Sonda kalması gereken soru?"
+        for hostname, cpu in (("örnek-a", 71), ("örnek-b", 14)):
+            response = AIService().chat_with_admin(question, {"Hostname": hostname, "cpu_usage": cpu, "raw_config": "private-fixture"})
+            prompt = send.call_args.args[0]
+            self.assertIn(question, prompt)
+            self.assertIn(hostname, prompt)
+            self.assertIn(f'"cpu_usage":{cpu}', prompt)
+            self.assertNotIn("private-fixture", prompt)
+            self.assertEqual(response["response"], "Ölçüm yüksek kullanımı gösteriyor.")
+
+    @patch.dict(os.environ, {"AI_TIMEOUT_MULTIPLIER": "3"})
+    @patch.object(AIService, "ensure_available")
+    @patch.object(AIService, "_send_request_to_colab", return_value="Örnek yanıt.")
+    def test_cpu_chat_limits_generation_and_preserves_question(self, send, available):
+        question = "Ölçümler değişirken nedenleri iki cümleyle anlat."
+        AIService().chat_with_admin(question)
+        self.assertIn(question, send.call_args.args[0])
+        self.assertEqual(send.call_args.kwargs["num_predict"], 96)
+        self.assertEqual(send.call_args.kwargs["timeout"], 120)
+
+    def test_existing_and_new_disk_alerts_keep_precision_in_structured_values(self):
+        from client.adaptive_disk import capacity_warning_text
+        from client.models import Client, ClientLog
+        from client.serializers import ClientLogSerializer
+
+        details = {"alert_type": "disk_capacity_prediction", "reason": "Eski metin", "partition": "/", "current_usage": 92.66666666666667,
+                   "growth_gb_per_day": 3.9576, "days_remaining": 3.71, "history_days": 4.01}
+        row = ClientLog(client=Client(uuid="fixture", hostname="örnek"), action="SYSTEM_WARNING", details=details)
+        output = ClientLogSerializer(row).data["details"]
+        self.assertEqual(output["reason"], capacity_warning_text(details))
+        self.assertIn("%92,7", output["reason"])
+        self.assertIn("3,96 GiB", output["reason"])
+        self.assertIn("3,71 gün", output["reason"])
+        self.assertEqual(output["current_usage"], details["current_usage"])
+        self.assertEqual(row.details["reason"], "Eski metin")
+
+    @patch.object(AIService, "ensure_available")
     @patch.object(AIService, "_get_rag")
     @patch.object(
         AIService,
@@ -139,6 +178,23 @@ class ChatContextTests(SimpleTestCase):
 
 
 class DeadlineApiTests(GatewayTestCase):
+    @patch.object(AIService, "ensure_available")
+    @patch.object(AIService, "_send_request_to_colab", return_value="Değerlendirme.")
+    def test_chat_endpoint_keeps_measurements_separate_for_selected_devices(self, send, available):
+        from client.models import Client
+
+        question = "Seçili cihazın durumunu değerlendir."
+        for uuid, cpu in (("fixture-a", 71), ("fixture-b", 14)):
+            Client.objects.create(uuid=uuid, hostname=uuid, system_info={"cpu_usage": cpu})
+        for uuid, expected, other in (("fixture-a", 71, "fixture-b"), ("fixture-b", 14, "fixture-a")):
+            response = self.client.post("/client/ai/chat/", {"message": question, "client_uuid": uuid}, content_type="application/json")
+            self.assertEqual(response.status_code, 200)
+            prompt = send.call_args.args[0]
+            self.assertIn(question, prompt)
+            self.assertIn(f'"cpu_usage":{expected}', prompt)
+            self.assertIn(uuid, prompt)
+            self.assertNotIn(other, prompt)
+
     @patch.dict(os.environ, {"AI_HOST": "http://ai.test"})
     @patch.object(AIService, "_get_session")
     def test_policy_timeout_is_503_with_actionable_message(self, get_session):

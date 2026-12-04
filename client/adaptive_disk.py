@@ -1,3 +1,4 @@
+import math
 import os
 from collections import defaultdict
 from datetime import timedelta
@@ -10,6 +11,29 @@ from client.models import ClientLog
 DISK_BASELINE_DAYS = max(1, min(int(os.environ.get("DISK_BASELINE_DAYS", "14")), 14))
 DISK_MIN_DAYS = max(1, min(int(os.environ.get("DISK_MIN_DAYS", "3")), DISK_BASELINE_DAYS))
 DISK_MIN_HOURLY_POINTS = max(12, int(os.environ.get("DISK_MIN_HOURLY_POINTS", "24")))
+
+
+def capacity_warning_text(details):
+    def decimal(key, places):
+        try:
+            value = float(details[key])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(value):
+            return None
+        return f"{value:.{places}f}".rstrip("0").rstrip(".").replace(".", ",")
+
+    usage = decimal("current_usage", 1)
+    growth = decimal("growth_gb_per_day", 2)
+    days = decimal("days_remaining", 2)
+    history = decimal("history_days", 2)
+    if None in (usage, growth, days, history):
+        return details.get("reason") or "Disk kapasite uyarısı."
+    return (
+        f"Disk kapasite uyarısı! '{details.get('partition', '/')}' bölümü şu anda %{usage} dolu. "
+        f"Son {history} günlük ölçümlerde kullanım günde yaklaşık {growth} GiB artmış. "
+        f"Bu eğilim sürerse bölümün {days} gün içinde dolması bekleniyor."
+    )
 
 
 def _learning_state(reason, sample_count=0, hourly_points=0, history_days=0.0):
