@@ -318,13 +318,14 @@ class AIService:
             value = (system_stats or {}).get(field)
             if isinstance(value, str):
                 context[field] = value[:255]
+        labels = {"cpu_usage": "CPU", "ram_usage": "RAM", "disk_usage": "disk", "swap_usage": "takas"}
+        readings = [f"{name} %{context[key]:g}" for key, name in labels.items() if key in context]
+        if "uptime_hours" in context:
+            readings.append(f"çalışma süresi {context['uptime_hours']:g} saat")
+        if "network_io_mb" in context:
+            readings.append(f"ağ trafiği {context['network_io_mb']:g} MB/sn")
+
         def unavailable(message):
-            labels = {"cpu_usage": "CPU", "ram_usage": "RAM", "disk_usage": "disk", "swap_usage": "takas"}
-            readings = [f"{name} %{context[key]:g}" for key, name in labels.items() if key in context]
-            if "uptime_hours" in context:
-                readings.append(f"çalışma süresi {context['uptime_hours']:g} saat")
-            if "network_io_mb" in context:
-                readings.append(f"ağ trafiği {context['network_io_mb']:g} MB/sn")
             if readings:
                 message += " Son bildirilen cihaz ölçümleri (model yorumu değildir): " + ", ".join(readings) + "."
             return AIServiceUnavailable(message)
@@ -352,10 +353,12 @@ class AIService:
             instructions = "PMYS rehberine göre özelliğin yerini kısaca anlat. Terminal komutu verme."
             context_text = f"PMYS rehberi: {guide}\n"
         else:
-            instructions = "Pardus/Linux sorusuna Türkçe ve doğrudan yanıt ver. Kullanıcı açıkça istemedikçe komut yazma. İstenen yanıt biçimine uy. En fazla üç kısa cümle kullan."
+            instructions = "Pardus sorularına kısa Türkçe cümlelerle yanıt ver. İlk cümlene doğrudan konunun adıyla başla. Tek bir kullanım ölçümü donanım arızasını kanıtlamaz. Örnek değerleri cihazın son ölçümünden ayır. Kullanıcı isterse komut ver."
             context_text = ""
         if context:
-            context_text += "İstemcinin bildirdiği veriler: " + json.dumps(context, ensure_ascii=False, separators=(",", ":")) + "\n"
+            identity = [json.dumps(context[key], ensure_ascii=False) for key in ("Hostname", "Durum") if key in context]
+            context_text += "Son cihaz bildirimi: " + ", ".join(identity + readings) + ".\n"
+
         cpu_profile = self.timeout_multiplier > 1
         raw_response = self._send_request_to_colab(
             context_text + user_message, json_mode=False, system_message=instructions,

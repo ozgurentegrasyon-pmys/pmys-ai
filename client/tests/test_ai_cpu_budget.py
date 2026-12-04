@@ -106,7 +106,7 @@ class ChatContextTests(SimpleTestCase):
             prompt = send.call_args.args[0]
             self.assertIn(question, prompt)
             self.assertIn(hostname, prompt)
-            self.assertIn(f'"cpu_usage":{cpu}', prompt)
+            self.assertIn(f"CPU %{cpu}", prompt)
             self.assertNotIn("private-fixture", prompt)
             self.assertEqual(response["response"], "Ölçüm yüksek kullanımı gösteriyor.")
 
@@ -191,7 +191,7 @@ class DeadlineApiTests(GatewayTestCase):
             self.assertEqual(response.status_code, 200)
             prompt = send.call_args.args[0]
             self.assertIn(question, prompt)
-            self.assertIn(f'"cpu_usage":{expected}', prompt)
+            self.assertIn(f"CPU %{expected}", prompt)
             self.assertIn(uuid, prompt)
             self.assertNotIn(other, prompt)
 

@@ -165,3 +165,15 @@ class ChatStreamApiTests(GatewayTestCase):
             service._send_request_to_colab("Soru", timeout=120, system_message="Rehber")
         limits = stream.await_args.kwargs
         self.assertEqual((limits["first"], limits["idle"], limits["total"]), (42, 42, 42))
+
+    @patch.object(AIService, "ensure_available")
+    @patch.object(AIService, "_send_request_to_colab", return_value="Tamam.")
+    def test_chat_keeps_hypothetical_values_separate_from_reported_metrics(self, send, available):
+        question = "Bir cihazda disk yüzde 95 olsaydı, bu ne gösterirdi?"
+        AIService().chat_with_admin(question, {"disk_usage": 37, "uptime_hours": 12})
+        prompt = send.call_args.args[0]
+        self.assertIn(question, prompt)
+        measurement = prompt.splitlines()[0]
+        self.assertIn("disk %37", measurement)
+        self.assertIn("12 saat", measurement)
+        self.assertNotIn("95", measurement)
