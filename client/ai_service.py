@@ -8,7 +8,8 @@ import os
 import threading
 import time
 from .services.model_profile import read_model_profile
-from .chat_stream import ChatOutput, read_chat
+from urllib.parse import urlsplit
+from .chat_stream import ChatOutput, chat_events, failure_message, read_chat, response_lines
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -36,13 +37,15 @@ class AIService:
         self.timeout_multiplier = self._env_float("AI_TIMEOUT_MULTIPLIER", 1.0)
         self.num_ctx = self._env_int("AI_NUM_CTX", 4096)
         self.num_predict = self._env_int("AI_NUM_PREDICT", 512)
-        self.keep_alive = os.environ.get("AI_KEEP_ALIVE", "30m")
+        self.keep_alive = os.environ.get("AI_KEEP_ALIVE", "-1" if self.local_host else "30m")
         profile = read_model_profile() or {}
         self.model = model_name or profile.get("model", self.model)
         parameters = profile.get("parameters", {})
         self.num_ctx = parameters.get("num_ctx", self.num_ctx)
         self.num_predict = parameters.get("num_predict", self.num_predict)
         self.keep_alive = parameters.get("keep_alive", self.keep_alive)
+        if self.keep_alive == "-1":
+            self.keep_alive = -1
         self.sampling = {
             key: parameters.get(key, default)
             for key, default in (
@@ -68,6 +71,10 @@ class AIService:
             return value if math.isfinite(value) and value > 0 else default
         except (TypeError, ValueError):
             return default
+
+    @property
+    def local_host(self):
+        return urlsplit(self.host).hostname in {"ollama", "localhost", "127.0.0.1", "::1"}
 
     @property
     def is_configured(self):
@@ -155,7 +162,7 @@ class AIService:
             return content
 
     def _send_request_to_colab(
-        self, prompt, json_mode=False, timeout=120, num_predict=None, system_message=None
+        self, prompt, json_mode=False, timeout=120, num_predict=None, system_message=None, live=False
     ):
         self.ensure_configured()
         url = f"{self.host}/api/chat"
@@ -187,11 +194,13 @@ class AIService:
             budget = min(float(timeout) * self.timeout_multiplier, self.max_read_timeout)
             cpu_profile = self.timeout_multiplier > 1
             total = budget if cpu_profile else min(budget, 180.0)
-            return asyncio.run(read_chat(
-                url, payload, headers, connect=self.connect_timeout,
-                first=total if cpu_profile else min(total, 90.0),
+            limits = dict(
+                connect=self.connect_timeout, first=total if cpu_profile else min(total, 90.0),
                 idle=total if cpu_profile else min(total, 30.0), total=total,
-            ))
+            )
+            if live:
+                return chat_events(url, payload, headers, **limits)
+            return asyncio.run(read_chat(url, payload, headers, **limits))
         try:
             logger.info(
                 f" AI İSTEĞİ: {self.host} (Model: {self.model}, JSON Modu: {json_mode})"
@@ -306,7 +315,7 @@ class AIService:
                 "ciddiyet": "Bilinmiyor",
             }
 
-    def chat_with_admin(self, user_message, system_stats=None):
+    def chat_with_admin(self, user_message, system_stats=None, *, live=False):
         import re
 
         context = {}
@@ -362,18 +371,16 @@ class AIService:
         cpu_profile = self.timeout_multiplier > 1
         raw_response = self._send_request_to_colab(
             context_text + user_message, json_mode=False, system_message=instructions,
-            timeout=120 if cpu_profile else 90, num_predict=96 if cpu_profile else 192
+            timeout=120 if cpu_profile else 90, num_predict=96 if cpu_profile else 192,
+            live=live,
         )
+        if live:
+            return response_lines(raw_response, unavailable)
         reason = raw_response.reason if isinstance(raw_response, ChatOutput) else "complete"
         text = raw_response.text if isinstance(raw_response, ChatOutput) else (raw_response or "")
         text = re.sub(r"<think>.*?(?:</think>|$)", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
         if not any(char.isalnum() for char in text):
-            failures = {
-                "startup": "Model ilk metni bekleme süresi içinde göndermedi.",
-                "deadline": "Toplam bekleme süresinde kullanılabilir model yanıtı alınamadı.",
-                "upstream_error": "Model hizmetinden yanıt alınamadı.",
-            }
-            raise unavailable(failures.get(reason, "Model kullanılabilir bir yanıt üretmedi."))
+            raise unavailable(failure_message(reason))
         if reason != "complete":
             labels = {
                 "length": "modelin yanıt uzunluğu sınırına ulaşıldı",

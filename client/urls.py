@@ -1,5 +1,6 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
+from .services.model_warmup import model_status
 from .views import (
     ClientViewSet,
     ClientLogViewSet,
@@ -25,6 +26,7 @@ router = DefaultRouter()
 router.register("clients", ClientViewSet)
 router.register("client_logs", ClientLogViewSet, basename="clientlog")
 urlpatterns = [
+    path("ai/model_status/", model_status, name="model_status"),
     path(
         "clients/<str:uuid>/zombie_reports/",
         get_zombie_reports,

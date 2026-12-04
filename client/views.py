@@ -4,7 +4,9 @@ from datetime import timedelta
 from django.utils.dateparse import parse_datetime
 from django.utils.timezone import is_naive, make_aware, now as django_now
 from rest_framework import status, viewsets
-from rest_framework.decorators import api_view
+from rest_framework.decorators import api_view, renderer_classes
+from django.http import StreamingHttpResponse
+from rest_framework.renderers import BrowsableAPIRenderer, JSONRenderer
 from rest_framework.response import Response
 
 from .ai_service import AIService, AIServiceUnavailable
@@ -93,7 +95,17 @@ def AnalyzeSecurity(request):
     return Response(result)
 
 
+class ChatRenderer(JSONRenderer):
+    media_type = "application/x-ndjson"
+    format = "ndjson"
+
+    def render(self, data, accepted_media_type=None, renderer_context=None):
+        renderer_context["response"]["Content-Type"] = "application/json"
+        return super().render(data, accepted_media_type, renderer_context)
+
+
 @api_view(["POST"])
+@renderer_classes([JSONRenderer, BrowsableAPIRenderer, ChatRenderer])
 def admin_chatbot_view(request):
     try:
         message = request.data.get("message")
@@ -124,6 +136,12 @@ def admin_chatbot_view(request):
             else:
                 system_stats = {"Durum": "Sistemde aktif ajan bulunamadı."}
         ai = AIService()
+        if isinstance(request.accepted_renderer, ChatRenderer):
+            result = ai.chat_with_admin(message, system_stats, live=True)
+            return StreamingHttpResponse(
+                result, content_type="application/x-ndjson",
+                headers={"Cache-Control":"no-store", "X-Accel-Buffering":"no"},
+            )
         result = ai.chat_with_admin(message, system_stats)
         return Response(result)
     except AIServiceUnavailable as e:
