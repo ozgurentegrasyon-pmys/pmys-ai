@@ -56,7 +56,7 @@ class ClientConfig(AppConfig):
         time.sleep(10)
         while True:
             try:
-                cutoff = now() - timedelta(hours=24)
+                cutoff = now() - timedelta(days=7)
                 deleted_count, _ = ClientLog.objects.filter(
                     action="system_stats_raw", timestamp__lt=cutoff
                 ).delete()

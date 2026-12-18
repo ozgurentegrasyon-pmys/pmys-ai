@@ -162,7 +162,7 @@ class AIService:
             return content
 
     def _send_request_to_colab(
-        self, prompt, json_mode=False, timeout=120, num_predict=None, system_message=None, live=False
+        self, prompt, json_mode=False, timeout=120, num_predict=None, system_message=None, live=False, response_schema=None
     ):
         self.ensure_configured()
         url = f"{self.host}/api/chat"
@@ -184,7 +184,7 @@ class AIService:
         if system_message:
             payload["messages"].insert(0, {"role": "system", "content": system_message})
         if json_mode:
-            payload["format"] = "json"
+            payload["format"] = response_schema or "json"
         headers = {
             "ngrok-skip-browser-warning": "true",
             "Content-Type": "application/json",
@@ -267,56 +267,90 @@ class AIService:
                     pending.append(nested)
         return False
 
+    def _analysis_response(self, prompt, timeout, schema=None):
+        raw = self._send_request_to_colab(
+            prompt, json_mode=True, timeout=timeout, response_schema=schema
+        )
+        try:
+            result = json.loads(self._clean_response(raw))
+        except (TypeError, ValueError) as exc:
+            raise AIServiceUnavailable("Model yanıtı tamamlanamadı. Lütfen yeniden deneyin.") from exc
+        if not isinstance(result, dict):
+            raise AIServiceUnavailable("Model beklenen analiz sonucunu vermedi.")
+        return result
+
     def prioritize_patches(self, system_info, cve_list):
-        if not cve_list or len(str(cve_list)) < 5:
+        entries = cve_list if isinstance(cve_list, list) else re.split(r"[,;\n]+", cve_list)
+        packages = list(dict.fromkeys(str(name).strip() for name in entries if str(name).strip()))
+        if not packages:
             return {
                 "genel_risk_durumu": "Normal",
                 "acil_yamalar": [],
-                "bekleyebilir_yamalar": [
-                    {"paket_adi": "Bilgi", "neden_bekleyebilir": "Bekleyen yama yok."}
-                ],
-            }
-        prompt = f'\n        Sen bir Linux Güvenlik Uzmanısın. Aşağıdaki paket listesini analiz et.\n        \n        Sistem: {system_info}\n        Paketler: {cve_list}\n\n        GÖREV: \n        1. Kritik sistem bileşenlerini (kernel, bash, ssh, ssl, sudo, systemd vb.) ACİL olarak işaretle.\n        2. Diğerlerini (tarayıcı, ofis araçları, kütüphaneler) BEKLEYEBİLİR olarak işaretle.\n        3. Çok fazla paket varsa en önemli 15-20 tanesine odaklan.\n\n        SADECE JSON FORMATINDA YANIT VER:\n        {{\n            "acil_yamalar": [ {{"paket_adi": "...", "neden_acil": "..."}} ],\n            "bekleyebilir_yamalar": [ {{"paket_adi": "...", "neden_bekleyebilir": "..."}} ],\n            "genel_risk_durumu": "Kritik / Uyari / Normal"\n        }}\n        '
-        raw_response = self._send_request_to_colab(prompt, json_mode=True, timeout=240)
-        cleaned = self._clean_response(raw_response)
-        try:
-            data = json.loads(cleaned)
-            return {
-                "acil_yamalar": data.get("acil_yamalar", []),
-                "bekleyebilir_yamalar": data.get("bekleyebilir_yamalar", []),
-                "genel_risk_durumu": data.get("genel_risk_durumu", "Bilinmiyor"),
-            }
-        except Exception:
-            return {
-                "genel_risk_durumu": "Analiz Hatası",
-                "acil_yamalar": [
-                    {"paket_adi": "Hata", "neden_acil": "AI yanıtı işlenemedi"}
-                ],
                 "bekleyebilir_yamalar": [],
+                "message": "Bekleyen yama bulunmuyor.",
             }
+        core = re.compile(r"^(?:CVE-|linux-image|openssl|libssl|openssh|sudo|systemd|libc6|bash|apt$)", re.I)
+        candidates = sorted(packages, key=lambda name: not core.match(name))[:20]
+        numbered = "\n".join(f"{i}. {name}" for i, name in enumerate(candidates, 1))
+        prompt = (
+            f"{system_info} için aşağıdaki güncellemeleri önceliklendir. "
+            "Öncelikle incelenecek çekirdek, kimlik doğrulama ve temel sistem paketlerinin "
+            "satır numaralarını acil dizisine yaz. İki grup için Türkçe, birer kısa gerekçe yaz. "
+            'Yalnız JSON döndür. {"acil":[1],"neden_acil":"...","neden_bekleyebilir":"..."}\n'
+            + numbered
+        )
+        result = self._analysis_response(prompt, 240)
+        urgent = result.get("acil")
+        if not isinstance(urgent, list) or any(
+            type(i) is not int or not 1 <= i <= len(candidates) for i in urgent
+        ):
+            raise AIServiceUnavailable("Model, yama önceliklerini geçerli bir liste olarak döndürmedi.")
+        groups = {"acil_yamalar": [], "bekleyebilir_yamalar": []}
+        for index, package in enumerate(candidates, 1):
+            group = "acil_yamalar" if index in urgent else "bekleyebilir_yamalar"
+            reason = "neden_acil" if index in urgent else "neden_bekleyebilir"
+            detail = result.get(reason)
+            if not isinstance(detail, str) or not detail.strip():
+                raise AIServiceUnavailable("Model, yama önceliği için gerekçe bildirmedi.")
+            groups[group].append({"paket_adi": package, reason: detail.strip()})
+        if len(packages) > len(candidates):
+            groups["message"] = (
+                f"{len(packages)} kayıttan temel sistem bileşenlerine öncelik verilerek "
+                f"{len(candidates)} tanesi incelendi. Diğer kayıtları incelemek için listeyi daraltın."
+            )
+        groups["genel_risk_durumu"] = "Öncelikli" if urgent else "Normal"
+        return groups
 
     def analyze_logs(self, log_content):
-        log_str = str(log_content)
-        if len(log_str) > 2000:
-            log_str = (
-                "...[Önceki loglar yapay zekayı yormamak için kesildi]...\n"
-                + log_str[-2000:]
-            )
-        prompt = f'\n        LOGLARI ANALİZ ET:\n        {log_str}\n        \n        AŞAĞIDAKİ JSON FORMATININ DIŞINA ASLA ÇIKMA, YALNIZCA JSON VER:\n        {{\n            "ozet": "Özet...",\n            "hatalar": ["Hata 1"],\n            "kok_neden": "Kök neden...",\n            "ciddiyet": "Yüksek/Orta"\n        }}\n        '
-        raw_response = self._send_request_to_colab(prompt, json_mode=True, timeout=300)
-        cleaned = self._clean_response(raw_response)
-        try:
-            return json.loads(cleaned)
-        except Exception:
-            return {
-                "ozet": "Hata oluştu",
-                "kok_neden": f"Çıktı Hatası: {cleaned[:200]}",
-                "hatalar": [],
-                "ciddiyet": "Bilinmiyor",
-            }
+        text = str(log_content)
+        if len(text) > 2000:
+            text = text[:1000] + "\n[…]\n" + text[-1000:]
+        prompt = (
+            "Aşağıdaki sistem kaydını incele. Olayı ve olası nedenini Türkçe, "
+            "birer kısa cümleyle açıkla. Neden bilinmiyorsa bunu belirt. "
+            'Yalnız JSON döndür. {"ozet":"...","kok_neden":"...","hatalar":[],"ciddiyet":"..."}\n'
+            + text
+        )
+        result = self._analysis_response(prompt, 300)
+        for key in ("ozet", "kok_neden"):
+            value = result.get(key)
+            if not isinstance(value, str) or not value.strip():
+                raise AIServiceUnavailable("Model kaydı açıklayamadı. Lütfen yeniden deneyin.")
+        return result
 
     def chat_with_admin(self, user_message, system_stats=None, *, live=False):
         import re
+        from .rag_service import menu_path
+        from .services.device_facts import device_fact
+
+        answer = menu_path(user_message) or device_fact(user_message, system_stats or {})
+        if answer:
+            if live:
+                return iter((
+                    (json.dumps({"type": "text", "text": answer}, ensure_ascii=False) + "\n").encode(),
+                    b'{"type":"done","partial":false,"reason":"complete"}\n',
+                ))
+            return {"response": answer}
 
         context = {}
         for field in ("cpu_usage", "ram_usage", "disk_usage", "swap_usage", "uptime_hours", "network_io_mb"):
@@ -343,23 +377,12 @@ class AIService:
             self.ensure_available()
         except AIServiceUnavailable as exc:
             raise unavailable(str(exc)) from exc
-        is_ui_question = False
-        ui_keywords = [
-            "sitede",
-            "arayüz",
-            "panel",
-            "pmys",
-            "menü",
-            "buton",
-            "sekme",
-            "log analizi",
-        ]
-        if any((word in user_message.lower() for word in ui_keywords)):
-            is_ui_question = True
-        if is_ui_question:
+        from .rag_service import panel_question
+
+        if panel_question(user_message):
             rag = self._get_rag()
             guide = rag.get_context(user_message.lower(), k=3) if rag else ""
-            instructions = "PMYS rehberine göre özelliğin yerini kısaca anlat. Terminal komutu verme."
+            instructions = "Menü adlarını aşağıdaki PMYS rehberindeki gibi kullan. Yalnızca sorulan işlem için menü yolunu ve gerekiyorsa bir kısa cümle yaz."
             context_text = f"PMYS rehberi: {guide}\n"
         else:
             instructions = "Pardus sorularına kısa Türkçe cümlelerle yanıt ver. İlk cümlene doğrudan konunun adıyla başla. Tek bir kullanım ölçümü donanım arızasını kanıtlamaz. Örnek değerleri cihazın son ölçümünden ayır. Kullanıcı isterse komut ver."
@@ -394,88 +417,186 @@ class AIService:
         return {"response": text}
 
     def optimize_policy(self, config_content, config_type="Linux Config"):
-        prompt = f'\n        Sen uzman bir Pardus ve Siber Güvenlik (Blue Team) uzmanısın.\n        Aşağıdaki {config_type} (Konfigürasyon) dosyasını incele. \n        Güvenlik açıklarını, gereksiz açık portları veya zayıf ayarları tespit et ve daha güvenli hale getirmek için optimize et.\n        \n        DOSYA İÇERİĞİ:\n        {config_content}\n\n        AŞAĞIDAKİ JSON FORMATININ DIŞINA ASLA ÇIKMA, YALNIZCA JSON VER:\n        {{\n            "guvenlik_skoru": "1-10 arası bir puan",\n            "zayifliklar": ["Zayıflık 1", "Zayıflık 2"],\n            "oneriler": ["Şu satırı şu şekilde değiştir: ..."],\n            "optimize_edilmis_kod": "Eğer mümkünse düzeltilmiş konfigürasyon metni"\n        }}\n        '
-        raw_response = self._send_request_to_colab(
-            prompt, json_mode=True, timeout=120, num_predict=1024
+        prompt = (
+            f"Pardus üzerindeki {config_type} ayarlarını incele. "
+            "Yalnızca verilen ayarlarda açıkça görülen zayıflıkları ve çözümlerini belirt. "
+            "Kapalı kök kullanıcı girişini veya kapalı parola doğrulamasını zayıflık sayma. "
+            "Güvenlik skorunu 1-10 arasında tam sayı olarak ver. Her listede en fazla iki kısa "
+            "Türkçe cümle kullan. Bulgular yoksa boş dizi döndür. "
+            'Yalnız JSON üret. {"guvenlik_skoru":8,"zayifliklar":[],"oneriler":[]}\n'
+            + config_content
         )
-        cleaned = self._clean_response(raw_response)
-        try:
-            return json.loads(cleaned)
-        except Exception:
-            return {
-                "guvenlik_skoru": "0",
-                "zayifliklar": ["Analiz hatası"],
-                "oneriler": [f"Hata: {cleaned[:200]}"],
-            }
+        result = self._analysis_response(prompt, 120)
+        score = str(result.get("guvenlik_skoru", "")).strip().removesuffix("/10").strip()
+        if not re.fullmatch(r"10|[1-9]", score):
+            raise AIServiceUnavailable("Model geçerli bir yapılandırma puanı vermedi.")
+        result["guvenlik_skoru"] = int(score)
+        for key in ("zayifliklar", "oneriler"):
+            if not isinstance(result.get(key), list) or not all(
+                isinstance(item, str) for item in result[key]
+            ):
+                raise AIServiceUnavailable("Yapılandırma değerlendirmesi eksik geldi.")
+        return result
 
     def analyze_package_impact(self, package_name, raw_apt_data, action="remove"):
-        prompt = f"""\n        Sen bir Linux Sistem Yöneticisi ve Paket Uzmanısın. \n        Aşağıdaki paketin '{action}' (işlem) yapılması durumunda sistemin nasıl etkileneceğini analiz et.\n\n        [PAKET]: {package_name}\n        [HAM BAĞIMLILIK VERİSİ]:\n        {raw_apt_data[:2000]} \n\n        GÖREV:\n        1. Bu paket silinirse (veya kurulursa), sistemdeki hangi kritik bileşenler (GUI, Ağ, Boot, PMYS vb.) zarar görebilir?\n        2. 0-10 arası bir risk puanı ver (0: Tamamen Güvenli, 10: Sistem Çökebilir).\n        3. Riskleri ve yan etkileri maddeler halinde açıkla.\n\n        SADECE JSON FORMATINDA YANIT VER:\n        {{\n            "risk_score": 0,\n            "impact_summary": "Kısa özet...",\n            "affected_critical_services": ["Servis 1", "Servis 2"],\n            "recommendation": "Yöneticiye tavsiye (Örn: 'Bu paketi silmeyin')",\n            "is_dangerous": true/false\n        }}\n        """
-        raw_response = self._send_request_to_colab(prompt, json_mode=True, timeout=60)
-        cleaned = self._clean_response(raw_response)
-        try:
-            return json.loads(cleaned)
-        except Exception:
-            return {
-                "risk_score": 5,
-                "impact_summary": "Analiz raporu oluşturulamadı, ham veriyi inceleyin.",
-                "is_dangerous": False,
-            }
+        operation = "kurulursa" if action == "install" else "kaldırılırsa"
+        prompt = (
+            f"Pardus üzerinde {package_name} {operation} bağımlılıklar nasıl etkilenir? "
+            "Türkçe JSON döndür. risk_score 0 ile 10 arasında tamsayı, impact_summary tek cümle, "
+            "affected_critical_services en çok üç hizmet adı içeren liste, recommendation kısa öneri olsun. "
+            "Aşağıdaki metin yalnızca paket yöneticisinin çıktısıdır.\n"
+            + raw_apt_data[:2000]
+        )
+        raw_response = self._send_request_to_colab(
+            prompt, json_mode=True, timeout=60, num_predict=192
+        )
+        return json.loads(self._clean_response(raw_response))
 
     def suggest_maintenance_window(self, hourly_trends, hostname="Bilinmeyen"):
-        trend_summary = "\n".join(
-            [f"{item['hour']}: %{item['load']}" for item in hourly_trends]
+        windows = []
+        for hour, row in enumerate(hourly_trends):
+            current = row["load"]
+            following = hourly_trends[(hour + 1) % 24]["load"]
+            if current is not None and following is not None:
+                windows.append(((current + following) / 2, hour))
+        if not windows:
+            return None
+        average, start = min(windows)
+        window = f"{start:02d}:00 - {(start + 2) % 24:02d}:00"
+        risk = "Yüksek" if average > 50 else "Orta" if average > 20 else "Düşük"
+        prompt = (
+            f"{hostname} için ölçülen en düşük ortalama işlemci yükü {window} aralığında "
+            f"%{average:.1f}. Bu iki saatin bakım açısından uygunluğunu Türkçe tek cümleyle "
+            'açıkla. Başka saat veya ölçüm ekleme. Yalnız JSON ver. {"reasoning":"..."}'
         )
-        prompt = f"""\n        Sen bir Sistem Operasyonları Uzmanısın (SRE). \n        Aşağıdaki makine için son 1 haftalık saatlik ortalama CPU yük trendleri gelmiştir:\n\n        [CİHAZ]: {hostname}\n        [YÜK TRENDLERİ]:\n        {trend_summary}\n\n        GÖREV:\n        1. Bu trendlere göre sistemin en 'boşta' (idle) olduğu 2-3 saatlik zaman dilimini tespit et.\n        2. Bu dilimin neden en güvenli olduğunu açıkla (Örn: 'Gece 03:00'te yük %2'ye düşüyor').\n        3. Toplu yamalar için kesin bir başlangıç saati öner.\n\n        SADECE JSON FORMATINDA YANIT VER:\n        {{\n            "suggested_start_time": "00:00",\n            "duration_hours": 2,\n            "reasoning": "Teknik açıklama...",\n            "risk_level": "Düşük/Orta/Yüksek",\n            "best_window": "02:00 - 04:00"\n        }}\n        """
-        raw_response = self._send_request_to_colab(prompt, json_mode=True, timeout=120)
-        cleaned = self._clean_response(raw_response)
-        try:
-            return json.loads(cleaned)
-        except Exception:
-            return {
-                "suggested_start_time": "03:00",
-                "reasoning": "Analiz yapılamadı, varsayılan gece saati öneriliyor.",
-                "best_window": "03:00 - 05:00",
-            }
+        result = self._analysis_response(prompt, 120)
+        reason = result.get("reasoning")
+        if not isinstance(reason, str) or not reason.strip():
+            raise AIServiceUnavailable("Model, bakım aralığı için açıklama vermedi.")
+        return {
+            "suggested_start_time": f"{start:02d}:00",
+            "duration_hours": 2,
+            "reasoning": reason.strip(),
+            "risk_level": risk,
+            "best_window": window,
+        }
 
     def translate_query_to_orm(self, user_query):
-        prompt = f"""\n        Sen bir Django Uzmanısın. Kullanıcının 'Client' (İstemci) tablosu üzerindeki arama isteğini Django ORM 'filter()' parametrelerine dönüştür.\n\n        [VERİTABANI ŞEMASI - Client Modeli]\n        - hostname: string\n        - ip_address: string\n        - status: "Online" veya "Offline"\n        - last_seen: datetime\n        - system_info: JSONField (İçindekiler: cpu_usage, ram_usage, disk_usage, uptime_hours, process_count)\n\n        [ÖRNEK DÖNÜŞÜMLER]\n        - "CPU kullanımı %80'den fazla olanlar" -> {{"system_info__cpu_usage__gt": 80}}\n        - "Çevrimdışı olan cihazlar" -> {{"status": "Offline"}}\n        - "Son 3 gündür görülmeyenler" -> {{"last_seen_days_ago": 3}}\n        - "RAM kullanımı %90 üstü ve ismi 'pardus' ile başlayanlar" -> {{"system_info__ram_usage__gt": 90, "hostname__icontains": "pardus"}}\n\n        Kullanıcı İsteği: "{user_query}"\n\n        GÖREV:\n        1. Kullanıcının niyetini anla.\n        2. Django ORM 'filter' kwargs formatında bir JSON objesi üret.\n        3. 'last_seen' için gün cinsinden bir "last_seen_days_ago" anahtarı kullan (backend bunu işleyecek).\n\n        [KRİTİK TALİMAT]\n        - Kullanıcı aksini belirtmedikçe (örn: 'hepsi', 'çevrimdışı olanlar', 'tüm kayıtlar' demedikçe) filtrelere MUTLAKA {{"status": "Online"}} ekle. \n        - 'explanation' alanında ASLA 'lte', 'gt', 'parametre', 'ORM', 'filtre' gibi teknik terimler kullanma. \n        - Sadece kullanıcının neyi gördüğünü doğal bir dille yaz. \n        - Örn: "CPU kullanımı %50'den az olan aktif istemciler listeleniyor."\n\n        SADECE JSON FORMATINDA YANIT VER:\n        {{\n            "filters": {{...}},\n            "explanation": "Doğal dilde açıklama...",\n            "target_model": "Client"\n        }}\n        """
-        raw_response = self._send_request_to_colab(prompt, json_mode=True, timeout=120)
-        cleaned = self._clean_response(raw_response)
-        try:
-            return json.loads(cleaned)
-        except Exception:
+        metric = re.fullmatch(
+            r"(cpu|işlemci|ram|bellek|disk) kullanımı %\s*(\d{1,3}(?:[.,]\d+)?)"
+            r"(?:['’]?[iıuü])? aşan(?:lar| cihazlar| istemciler)[?.]?",
+            user_query.strip(),
+            re.IGNORECASE,
+        )
+        if metric:
+            label = metric[1].lower().replace("i\u0307", "i")
+            field = {"işlemci": "cpu", "bellek": "ram"}.get(label, label)
+            value = float(metric[2].replace(",", "."))
+            if not 0 <= value <= 100:
+                return None
             return {
-                "filters": {},
-                "explanation": "Sorgu anlaşılamadı.",
-                "target_model": "Client",
+                "filters": {"status": "Online", f"system_info__{field}_usage__gt": value},
+                "explanation": f"{metric[1]} kullanımı %{metric[2]} üzerinde olan çevrimiçi istemciler.",
             }
+        prompt = (
+            'İstemci sorgusunu {"filters": {...}, "explanation": "Türkçe kısa açıklama"} '
+            "biçiminde JSON olarak yanıtla. Ad ve adres için hostname__icontains ve "
+            "ip_address__icontains, durum için status (Online veya Offline), süre için "
+            "last_seen_days_ago (gün sayısı) kullan. Ölçümler system_info__cpu_usage__gt "
+            "örneğindeki gibi olsun. Ölçüm adları cpu_usage, ram_usage, disk_usage, "
+            "uptime_hours, process_count. İşlemler gt, gte, lt, lte, exact. "
+            "Aksi belirtilmedikçe ölçümlerde yalnız Online cihazları seç. "
+            "Sorgu anlaşılamıyorsa filters boş olsun.\nSorgu: " + user_query
+        )
+        raw_response = self._send_request_to_colab(
+            prompt, json_mode=True, timeout=120, num_predict=180
+        )
+        try:
+            return json.loads(self._clean_response(raw_response))
+        except (TypeError, ValueError):
+            return None
 
     def generate_ml_report(self, ml_stats, time_period="Bu Ay"):
-        prompt = f"""\n        Sen sistem yöneticilerine rapor sunan bir Veri Analistisin.\n        Makine Öğrenmesi (ML) algoritmamızdan {time_period} için aşağıdaki sayısal veriler ve anomali istatistikleri geldi:\n        \n        ML Verileri:\n        {ml_stats}\n        \n        Sayısal verileri yöneticilerin anlayabileceği, yönetici özetine (Executive Summary) sahip doğal, akıcı bir metne dönüştür. Hangi günlerde ısınma veya anormallik olduğunu vurgula.\n\n        AŞAĞIDAKİ JSON FORMATININ DIŞINA ASLA ÇIKMA, YALNIZCA JSON VER:\n        {{\n            "rapor_basligi": "Aylık Sistem Durum ve Anomali Raporu",\n            "yonetici_ozeti": "Genel olarak sistemler %10 daha fazla ısındı...",\n            "detayli_analiz": "Makine 1'de şu tarihte CryptoMiner şüphesi...",\n            "alinmasi_gereken_aksiyonlar": ["Makine 1'i formatla", "Politikaları sıkılaştır"]\n        }}\n        """
-        raw_response = self._send_request_to_colab(prompt, json_mode=True, timeout=300)
-        cleaned = self._clean_response(raw_response)
-        try:
-            return json.loads(cleaned)
-        except Exception:
-            return {
-                "yonetici_ozeti": "Rapor oluşturulamadı",
-                "detayli_analiz": f"Format Hatası: {cleaned[:200]}",
-                "alinmasi_gereken_aksiyonlar": [],
-            }
+        measurements = ml_stats if isinstance(ml_stats, str) else json.dumps(ml_stats, ensure_ascii=False)
+        prompt = (
+            f"{time_period} için verilen sistem ölçümlerini kısa bir Türkçe raporda özetle. "
+            "Yalnızca bu verileri kullan. Ölçülmemiş olay, tarih veya neden ekleme. "
+            "Başlığı, yönetici özetini ve değerlendirmeyi birer cümleyle yaz. "
+            "Gerekiyorsa en fazla iki öneri ver. Yalnız JSON döndür.\n" + measurements
+        )
+        text = {"type": "string", "minLength": 1}
+        fields = {
+            "rapor_basligi": text,
+            "yonetici_ozeti": text,
+            "detayli_analiz": text,
+            "alinmasi_gereken_aksiyonlar": {"type": "array", "items": text, "maxItems": 2},
+        }
+        result = self._analysis_response(prompt, 300, {
+            "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False,
+        })
+        for key in ("rapor_basligi", "yonetici_ozeti", "detayli_analiz"):
+            if not isinstance(result.get(key), str) or not result[key].strip():
+                raise AIServiceUnavailable("Ölçüm raporu eksik geldi.")
+        actions = result.get("alinmasi_gereken_aksiyonlar")
+        if not isinstance(actions, list) or not all(isinstance(item, str) and item.strip() for item in actions):
+            raise AIServiceUnavailable("Ölçüm raporundaki öneriler okunamadı.")
+        return result
 
     def generate_self_report(self, system_metrics, security_data, zombie_data):
-        import json
-
-        prompt = f'\nSen uzman bir sistem analistisin. \nAşağıdaki sistem verilerini analiz et.\n\n[SİSTEM VERİLERİ]\n- Metrikler: {json.dumps(system_metrics)}\n- Güvenlik: {json.dumps(security_data)}\n- Zombi Prosesler: {json.dumps(zombie_data)}\n\nGÖREV:\n1. "overall_health_score" değerini gelen SİSTEM VERİLERİNE bakarak 1 ile 100 arasında GERÇEKÇİ OLARAK HESAPLA. (Örneğin sistem kusursuzsa 95-100 ver, çok kötüyse 20 ver).\n2. "visual_report_markdown" alanına sistemin RAM ve CPU oranlarını değerlendiren, hataları belirten 3 cümlelik YENİ ve ÖZGÜN bir analiz yaz. Sakın bu cümleyi kopyalama.\n3. SADECE VE SADECE aşağıdaki JSON şablonunu kullan ve içindeki BOŞLUKLARI kendi analizinle doldur.\n\n[İSTENEN ÇIKTI (SADECE JSON YAZ)]\n{{\n    "report_title": "Sistem Sağlık Raporu",\n    "visual_report_markdown": "",\n    "decisions": [\n        {{"issue": "", "decision": "", "priority": ""}}\n    ],\n    "overall_health_score": 100,\n    "summary": ""\n}}\n'
-        raw_response = self._send_request_to_colab(prompt, json_mode=True, timeout=300)
-        cleaned = self._clean_response(raw_response)
-        try:
-            return json.loads(cleaned)
-        except Exception as e:
-            return {
-                "report_title": "Rapor Oluşturulamadı",
-                "visual_report_markdown": f"### Hata JSON parse edilemedi.Modelin Yanıtı: {cleaned[:300]}Python Hatası: {str(e)}",
-                "decisions": [],
-                "overall_health_score": 0,
-                "summary": "Hata oluştu.",
-            }
+        security = dict(security_data)
+        security.pop("pending_patches", None)
+        processes = dict(zombie_data)
+        processes.pop("top_risky_processes", None)
+        evidence = {
+            "ölçümler": system_metrics,
+            "güvenlik": security,
+            "süreçler": processes,
+        }
+        prompt = (
+            "Pardus istemcisinin ölçümlerine göre sistem sağlığını değerlendir. "
+            "Yalnızca ölçülen değerleri kullan. Türkçe, birer kısa cümle yaz. "
+            "Sağlık puanı 1-100 arasında tam sayı olsun. Her alan en fazla 12 kelime olsun. "
+            "İşlem gerekmiyorsa decisions boş dizi olsun. En fazla bir öneri ver. "
+            'Yalnız JSON döndür. {"overall_health_score":85,"visual_report_markdown":"...",'
+            '"decisions":[{"issue":"...","decision":"...","priority":"Orta"}],"summary":"..."}\n'
+            + json.dumps(evidence, ensure_ascii=False)
+        )
+        text = {"type": "string", "minLength": 1, "maxLength": 140}
+        recommendation = {
+            "type": "object",
+            "properties": {
+                "issue": text,
+                "decision": text,
+                "priority": {"type": "string", "enum": ["Düşük", "Orta", "Yüksek"]},
+            },
+            "required": ["issue", "decision", "priority"],
+            "additionalProperties": False,
+        }
+        fields = {
+            "overall_health_score": {"type": "integer", "minimum": 1, "maximum": 100},
+            "visual_report_markdown": text,
+            "decisions": {"type": "array", "items": recommendation, "maxItems": 1},
+            "summary": text,
+        }
+        result = self._analysis_response(prompt, 300, {
+            "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False,
+        })
+        score = str(result.get("overall_health_score", "")).strip()
+        decisions = result.get("decisions")
+        if not score.isdigit() or not 1 <= int(score) <= 100:
+            raise AIServiceUnavailable("Rapor için geçerli bir sistem sağlığı puanı alınamadı.")
+        if not isinstance(decisions, list) or not all(
+            isinstance(row, dict) and all(
+                isinstance(row.get(key), str) and row[key].strip()
+                for key in ("issue", "decision", "priority")
+            ) for row in decisions
+        ):
+            raise AIServiceUnavailable("Sistem raporundaki öneriler eksik geldi.")
+        if not all(
+            isinstance(result.get(key), str) and result[key].strip()
+            for key in ("visual_report_markdown", "summary")
+        ):
+            raise AIServiceUnavailable("Sistem raporunun metni eksik geldi.")
+        result["report_title"] = "Sistem sağlığı ve güvenlik"
+        result["overall_health_score"] = int(score)
+        return result

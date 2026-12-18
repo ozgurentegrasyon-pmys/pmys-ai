@@ -54,8 +54,8 @@ def process_heartbeat(data, *, device_id=None):
             client=client,
             action="system_stats_raw",
             details={
-                "cpu": stats.get("cpu_usage", 0),
-                "cpu_usage": stats.get("cpu_usage", 0),
+                "cpu": stats.get("cpu_usage", stats.get("cpu")),
+                "cpu_usage": stats.get("cpu_usage", stats.get("cpu")),
                 "ram_usage": stats.get("ram_usage", 0),
                 "swap_usage": stats.get("swap_usage", 0),
                 "cpu_temp": stats.get("cpu_temp"),

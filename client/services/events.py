@@ -10,18 +10,19 @@ from client.models import AgentEvent
 logger = logging.getLogger(__name__)
 
 
-def process_next_event():
+MODEL_EVENTS = ("package_simulation_result",)
+
+
+def process_next_event(*, model_only=None):
     with transaction.atomic():
-        event = (
-            AgentEvent.objects.select_for_update(skip_locked=True)
-            .filter(
-                processed_at__isnull=True,
-                retry_at__lte=now(),
-                attempts__lt=5,
-            )
-            .order_by("received_at")
-            .first()
+        pending = AgentEvent.objects.select_for_update(skip_locked=True).filter(
+            processed_at__isnull=True, retry_at__lte=now(), attempts__lt=5,
         )
+        if model_only is True:
+            pending = pending.filter(payload__action__in=MODEL_EVENTS)
+        elif model_only is False:
+            pending = pending.exclude(payload__action__in=MODEL_EVENTS)
+        event = pending.order_by("received_at", "pk").first()
         if not event:
             return False
         try:

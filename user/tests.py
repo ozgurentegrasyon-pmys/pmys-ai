@@ -87,6 +87,20 @@ class SessionRuleTests(GatewayTestCase):
         self.bob.refresh_from_db()
         self.assertEqual(self.bob.username, "bob.test")
 
+    def test_preserve_mixed_rules(self):
+        self.post(self.rules_url, {"user_ids": [self.alice.pk], "policy_ids": [self.expiry.pk]})
+        payload = {
+            "user_ids": [self.alice.pk, self.bob.pk],
+            "policy_ids": [self.lock.pk],
+            "preserve_policy_ids": [self.expiry.pk],
+        }
+        self.assertEqual(self.post(self.rules_url, payload).json(), {"updated": 2})
+        self.assertEqual(set(self.alice.policies.all()), {self.lock, self.expiry})
+        self.assertEqual(set(self.bob.policies.all()), {self.lock})
+        self.assertEqual(self.post(self.rules_url, payload).json(), {"updated": 0})
+        payload["preserve_policy_ids"] = [self.lock.pk]
+        self.assertEqual(self.post(self.rules_url, payload).status_code, 400)
+
     def test_replacing_rules_on_multiple_users_is_atomic_and_repeatable(self):
         group = [self.alice.pk, self.bob.pk]
         body = {"user_ids": group, "policy_ids": [self.lock.pk]}

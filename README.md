@@ -2,9 +2,11 @@
 
 PMYS yönetim panelinin Django modülü, kayıtlı Pardus istemcilerinin kaynak kullanımını ve güvenlik göstergelerini işler. Yerel Ollama modeli üzerinden sistem raporu, yama değerlendirmesi ve politika önerisi üretir.
 
+[PMYS 0.1.8](https://github.com/ozgurentegrasyon-pmys/pmys/tree/v0.1.8) · [Docker Hub](https://hub.docker.com/r/cserma/pmys-ai/tags?name=0.1.8)
+
 ## Derleme ve deneme
 
-Linux amd64 üzerinde:
+Linux amd64 üzerinde imajı oluşturup testleri çalıştırın.
 
 ```sh
 docker build -t pmys-ai .

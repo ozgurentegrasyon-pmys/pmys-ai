@@ -146,6 +146,17 @@ def build_local_package_analysis(package_name, raw_apt_data, action="remove"):
     }
 
 
+def _finish_pending(report, **fields):
+    from client.models import PackageSimulationReport
+
+    expire_stale_package_simulations(report)
+    PackageSimulationReport.objects.filter(pk=report.pk, status="pending").update(
+        **fields, completed_at=now()
+    )
+    report.refresh_from_db()
+    return report
+
+
 def complete_package_simulation(client, data):
     from client.ai_service import AIService
     from client.models import PackageSimulationReport
@@ -154,24 +165,42 @@ def complete_package_simulation(client, data):
     report = PackageSimulationReport.objects.filter(job_id=job_id, client=client).first()
     if report is None:
         raise ValueError(f"Bilinmeyen package simulation job_id: {job_id}")
+    if report.status != "pending":
+        return report
     output = str(data.get("output") or "")[:100000]
-    report.raw_data = output
-    report.completed_at = now()
     if not data.get("success", False):
-        report.status = "failed"
-        report.error_message = str(data.get("error") or "Ajan paket sorgusunu tamamlayamadı.")[
-            :4000
-        ]
-        report.save(update_fields=["raw_data", "status", "error_message", "completed_at"])
+        return _finish_pending(
+            report,
+            raw_data=output,
+            status="failed",
+            error_message=str(data.get("error") or "Ajan paket sorgusunu tamamlayamadı.")[:4000],
+        )
+    elapsed = (now() - report.created_at).total_seconds()
+    remaining = _job_timeout_seconds() - elapsed
+    if remaining <= 0:
+        expire_stale_package_simulations(report)
+        report.refresh_from_db()
         return report
     try:
-        analysis = (
-            AIService().analyze_package_impact(report.package_name, output, report.action_type)
-            or {}
-        )
+        service = AIService()
+        budget = remaining - service.connect_timeout - 5
+        if budget < 1:
+            raise TimeoutError("Model yanıtı için yeterli süre kalmadı.")
+        service.max_read_timeout = min(service.max_read_timeout, budget, 120)
+        analysis = service.analyze_package_impact(report.package_name, output, report.action_type)
         if not isinstance(analysis, dict):
-            raise ValueError("AI servisi yapılandırılmış bir analiz döndürmedi.")
-        analysis.setdefault("analysis_source", "external_ai")
+            raise ValueError("Paket değerlendirmesi alınamadı.")
+        score = analysis.get("risk_score")
+        services = analysis.get("affected_critical_services", [])
+        if (
+            type(score) is not int or not 0 <= score <= 10
+            or not isinstance(services, list)
+            or not all(isinstance(name, str) for name in services)
+            or not all(isinstance(analysis.get(key), str) and analysis[key].strip()
+                       for key in ("impact_summary", "recommendation"))
+        ):
+            raise ValueError("Paket değerlendirmesi eksik veya geçersiz.")
+        analysis["analysis_source"] = "external_ai"
     except Exception as exc:
         logger.warning(
             "Dış AI paket analizine ulaşılamadı; yerel analiz kullanılıyor | job_id=%s | error=%s",
@@ -179,25 +208,12 @@ def complete_package_simulation(client, data):
             exc,
         )
         analysis = build_local_package_analysis(report.package_name, output, report.action_type)
-    summary = str(analysis.get("impact_summary") or "")
-    recommendation = str(analysis.get("recommendation") or "")
-    report.analysis_report = f"{summary}\n\nÖneri: {recommendation}".strip()
-    report.analysis_data = analysis
-    try:
-        report.risk_score = max(0, min(10, int(analysis.get("risk_score", 0) or 0)))
-    except (TypeError, ValueError):
-        report.risk_score = 0
-    report.status = "completed"
-    report.error_message = ""
-    report.save(
-        update_fields=[
-            "raw_data",
-            "analysis_report",
-            "analysis_data",
-            "risk_score",
-            "status",
-            "error_message",
-            "completed_at",
-        ]
+    return _finish_pending(
+        report,
+        status="completed",
+        raw_data=output,
+        analysis_data=analysis,
+        analysis_report=f"{analysis['impact_summary']}\n\nÖneri: {analysis['recommendation']}",
+        risk_score=analysis["risk_score"],
+        error_message="",
     )
-    return report

@@ -702,32 +702,35 @@ def analyze_app_cleaner(app_data):
 
 
 def analyze_load_trends(client_id):
-    from client.models import ClientLog
-    from django.utils.timezone import now, localtime
     from datetime import timedelta
+    from django.utils.timezone import localtime, now
+    from client.models import ClientLog
 
-    cutoff = now() - timedelta(days=7)
     logs = ClientLog.objects.filter(
-        client_id=client_id, action="system_stats_raw", timestamp__gte=cutoff
+        client_id=client_id, action="system_stats_raw", timestamp__gte=now() - timedelta(days=7)
     ).values("timestamp", "details")
-    hourly_sums = {h: [] for h in range(24)}
-    for log in logs:
-        try:
-            local_dt = localtime(log["timestamp"])
-            hour = local_dt.hour
-            details = log["details"]
-            cpu = details.get("cpu", 0) if isinstance(details, dict) else 0
-            if cpu is not None:
-                hourly_sums[hour].append(float(cpu))
-        except Exception:
+    totals = [0.0] * 24
+    counts = [0] * 24
+    for log in logs.iterator():
+        details = log["details"]
+        if not isinstance(details, dict):
             continue
-    full_day_data = []
-    for h in range(24):
-        avg_val = 0
-        if hourly_sums[h]:
-            avg_val = round(sum(hourly_sums[h]) / len(hourly_sums[h]), 2)
-        full_day_data.append({"hour": f"{h:02d}:00", "load": avg_val})
-    return full_day_data
+        try:
+            cpu = float(details.get("cpu_usage", details.get("cpu")))
+        except (TypeError, ValueError):
+            continue
+        if 0 <= cpu <= 100:
+            hour = localtime(log["timestamp"]).hour
+            totals[hour] += cpu
+            counts[hour] += 1
+    return [
+        {
+            "hour": f"{hour:02d}:00",
+            "load": round(total / count, 2) if count else None,
+            "samples": count,
+        }
+        for hour, (total, count) in enumerate(zip(totals, counts))
+    ]
 
 
 CRASH_FEATURES = [
@@ -827,10 +830,15 @@ def predict_system_crash(saved_model_dict, current_stats, previous_stats):
             "crash_risk": bool(prediction == 1),
             "prediction": prediction,
             "crash_probability": (
-                round(crash_probability, 4) if crash_probability is not None else None
+                round(crash_probability, 4)
+                if crash_probability is not None and np.isfinite(crash_probability)
+                else None
             ),
             "alert_probability_threshold": alert_threshold,
-            "features": feature_data,
+            "features": {
+                name: value if np.isfinite(value) else None
+                for name, value in feature_data.items()
+            },
             "model_version": saved_model_dict.get("version", 1),
         }
     except Exception as exc:

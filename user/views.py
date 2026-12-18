@@ -72,6 +72,9 @@ class UserViewSet(viewsets.ModelViewSet):
             )
         ids = set(data.validated_data["user_ids"])
         wanted = set(data.validated_data["policy_ids"])
+        preserve = set(data.validated_data.get("preserve_policy_ids", []))
+        if preserve & wanted:
+            raise ValidationError({"detail": "Aynı kural için iki farklı seçim yapılamaz."})
         users = list(User.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
         policies = list(
             Policy.objects.select_related("policy_type")
@@ -92,8 +95,9 @@ class UserViewSet(viewsets.ModelViewSet):
         for user in users:
             direct = set(user.policies.values_list("pk", flat=True))
             assigned = set(user.policy_assignments.values_list("policy_id", flat=True))
-            if direct != wanted or assigned != wanted:
-                user.policies.set(policies)
+            selected = wanted | ((direct | assigned) & preserve)
+            if direct != selected or assigned != selected:
+                user.policies.set(selected)
                 synchronize_user_assignments(user)
                 changed += 1
         return Response({"updated": changed})

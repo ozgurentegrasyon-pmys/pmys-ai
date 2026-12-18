@@ -34,7 +34,7 @@ class PolicyViewSet(viewsets.ModelViewSet):
 class PolicyAssignmentViewSet(viewsets.ModelViewSet):
     queryset = PolicyAssignment.objects.select_related(
         "policy__policy_type", "assigned_to"
-    ).order_by("-created_at")
+    ).order_by("-created_at", "-pk")
     serializer_class = PolicyAssignmentSerializer
 
     @transaction.atomic
@@ -70,5 +70,5 @@ class PolicyAssignmentViewSet(viewsets.ModelViewSet):
 
 
 class PolicyLogViewSet(viewsets.ModelViewSet):
-    queryset = PolicyLog.objects.order_by("-timestamp")
+    queryset = PolicyLog.objects.order_by("-timestamp", "-pk")
     serializer_class = PolicyLogSerializer
