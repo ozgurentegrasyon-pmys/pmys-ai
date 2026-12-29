@@ -22,9 +22,7 @@ class ModelProfileTest(TestCase):
                 "repeat_penalty": 1.8,
                 "keep_alive": "8m",
             }
-            model_profile.write_model_profile(
-                {"model": "lab:trial", "parameters": parameters}
-            )
+            model_profile.write_model_profile({"model": "lab:trial", "parameters": parameters})
             ai = AIService()
             client = Mock()
             client.post.return_value.status_code = 200

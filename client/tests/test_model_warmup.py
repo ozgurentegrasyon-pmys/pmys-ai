@@ -18,10 +18,17 @@ class ModelWarmupTest(TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(model_profile, "PROFILE", root / "profile"))
         self.enterContext(patch.object(model_warmup, "STATE", root / "state"))
-        self.enterContext(patch.dict(os.environ, {
-            "AI_HOST": "http://ollama:11434", "AI_MODEL": "example", "AI_KEEP_ALIVE": "-1",
-            "AI_NUM_CTX": "2048"
-        }))
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "AI_HOST": "http://ollama:11434",
+                    "AI_MODEL": "example",
+                    "AI_KEEP_ALIVE": "-1",
+                    "AI_NUM_CTX": "2048",
+                },
+            )
+        )
         self.stream = self.enterContext(model_warmup.STATE.open("a+"))
         fcntl.flock(self.stream, fcntl.LOCK_EX)
         self.worker = model_warmup.Warmup(self.stream)
@@ -50,9 +57,12 @@ class ModelWarmupTest(TestCase):
         return json.loads(response.content)["status"]
 
     def profile(self, model, keep, ctx=2048):
-        model_profile.write_model_profile({
-            "model": model, "parameters": {"keep_alive": keep, "num_ctx": ctx},
-        })
+        model_profile.write_model_profile(
+            {
+                "model": model,
+                "parameters": {"keep_alive": keep, "num_ctx": ctx},
+            }
+        )
 
     def test_preload_once_then_check_residency_without_generating(self):
         self.assertEqual(self.status(), "idle")
@@ -62,9 +72,10 @@ class ModelWarmupTest(TestCase):
         self.worker.check()
         self.session.post.assert_called_once()
         body = self.session.post.call_args.kwargs["json"]
-        self.assertEqual(body, {
-            "model": "example", "keep_alive": -1, "stream": False, "options": {"num_ctx": 2048}
-        })
+        self.assertEqual(
+            body,
+            {"model": "example", "keep_alive": -1, "stream": False, "options": {"num_ctx": 2048}},
+        )
         self.models = []
         self.worker.check()
         self.assertEqual(self.status(), "idle")

@@ -4,9 +4,7 @@ from .models import User, Group, Organization
 
 class GroupSerializer(serializers.ModelSerializer):
     user_count = serializers.SerializerMethodField()
-    organization_name = serializers.CharField(
-        source="organization.name", read_only=True
-    )
+    organization_name = serializers.CharField(source="organization.name", read_only=True)
 
     class Meta:
         model = Group
@@ -25,16 +23,28 @@ class UserSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         from policy.delivery import validate_policy, validate_recipient
 
-        username = attrs.get(
-            "username", self.instance.username if self.instance else ""
-        )
+        username = attrs.get("username", self.instance.username if self.instance else "")
+        if self.instance and username != self.instance.username:
+            previous = User.session_email(self.instance.username)
+            if self.instance.email == previous and attrs.get("email", previous) == previous:
+                email = User.session_email(username)
+                if User.objects.filter(email=email).exclude(pk=self.instance.pk).exists():
+                    raise serializers.ValidationError(
+                        {"username": "Bu oturum adı başka bir hesaba bağlı."}
+                    )
+                attrs["email"] = email
         policies = attrs.get("policies")
         if policies is None and self.instance and username != self.instance.username:
             from django.db.models import Q
             from policy.models import Policy
-            policies = Policy.objects.filter(
-                Q(users=self.instance) | Q(assignments__assigned_to=self.instance)
-            ).select_related("policy_type").distinct()
+
+            policies = (
+                Policy.objects.filter(
+                    Q(users=self.instance) | Q(assignments__assigned_to=self.instance)
+                )
+                .select_related("policy_type")
+                .distinct()
+            )
         for policy in policies or ():
             validate_policy(policy)
             validate_recipient(policy, username)

@@ -9,15 +9,14 @@ class Client(models.Model):
     ip_address = models.CharField(max_length=200, blank=True)
     mac_address = models.CharField(max_length=200, blank=True)
     hostname = models.CharField(max_length=200, blank=True)
-    users_logged_in = models.ManyToManyField(
-        "user.User", related_name="clients", blank=True
-    )
+    users_logged_in = models.ManyToManyField("user.User", related_name="clients", blank=True)
     description = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     is_active = models.BooleanField(default=True)
     status = models.CharField(max_length=50, default="Offline")
     last_seen = models.DateTimeField(default=timezone.now, db_index=True)
     system_info = models.JSONField(default=dict, blank=True)
+    measurements_stale = models.BooleanField(default=False, editable=False)
 
     def __str__(self):
         return self.hostname
@@ -58,9 +57,7 @@ class ClientLog(models.Model):
 
     class Meta:
         indexes = [
-            models.Index(
-                fields=["client", "action", "-timestamp"], name="cl_client_action_ts"
-            ),
+            models.Index(fields=["client", "action", "-timestamp"], name="cl_client_action_ts"),
             models.Index(fields=["action", "-timestamp"], name="cl_action_ts"),
         ]
 
@@ -79,31 +76,21 @@ class Script(models.Model):
 
 
 class ClientSecurityAudit(models.Model):
-    client = models.OneToOneField(
-        "Client", on_delete=models.CASCADE, related_name="security_audit"
-    )
+    client = models.OneToOneField("Client", on_delete=models.CASCADE, related_name="security_audit")
     sshd_config = models.TextField(blank=True, null=True, verbose_name="SSH Ayarları")
-    password_policy = models.TextField(
-        blank=True, null=True, verbose_name="Parola Politikası"
-    )
+    password_policy = models.TextField(blank=True, null=True, verbose_name="Parola Politikası")
     pending_patches = models.JSONField(
         default=list, blank=True, null=True, verbose_name="Bekleyen Yamalar"
     )
-    total_missing_patches = models.IntegerField(
-        default=0, verbose_name="Toplam Eksik Yama"
-    )
-    last_audit_time = models.DateTimeField(
-        default=timezone.now, verbose_name="Son Denetim Zamanı"
-    )
+    total_missing_patches = models.IntegerField(default=0, verbose_name="Toplam Eksik Yama")
+    last_audit_time = models.DateTimeField(default=timezone.now, verbose_name="Son Denetim Zamanı")
 
     def __str__(self):
         return f"{self.client.hostname} - Güvenlik Denetimi"
 
 
 class ClientZombieReport(models.Model):
-    client = models.ForeignKey(
-        Client, on_delete=models.CASCADE, related_name="zombie_reports"
-    )
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="zombie_reports")
     total_processes = models.IntegerField(default=0)
     zombie_count = models.IntegerField(default=0)
     critical_count = models.IntegerField(default=0)
@@ -119,13 +106,9 @@ class ClientZombieReport(models.Model):
 
 
 class ClientCommandAudit(models.Model):
-    client = models.ForeignKey(
-        Client, on_delete=models.CASCADE, related_name="command_audits"
-    )
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="command_audits")
     command_sequence = models.TextField(verbose_name="Komut Silsilesi")
-    analysis_report = models.TextField(
-        blank=True, null=True, verbose_name="LLM Analiz Raporu"
-    )
+    analysis_report = models.TextField(blank=True, null=True, verbose_name="LLM Analiz Raporu")
     risk_score = models.IntegerField(default=0, verbose_name="Risk Skoru (0-10)")
     is_detected_by_ai = models.BooleanField(default=False)
     timestamp = models.DateTimeField(auto_now_add=True)
@@ -144,15 +127,11 @@ class ClientPersistenceRecord(models.Model):
         ("timer", "Systemd Timer"),
         ("other", "Other"),
     )
-    client = models.ForeignKey(
-        Client, on_delete=models.CASCADE, related_name="persistence_records"
-    )
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="persistence_records")
     item_type = models.CharField(max_length=20, choices=PERSISTENCE_TYPES)
     source_path = models.CharField(max_length=500, blank=True, null=True)
     content = models.TextField(verbose_name="İçerik / Komut")
-    analysis_report = models.TextField(
-        blank=True, null=True, verbose_name="AI Analiz Özeti"
-    )
+    analysis_report = models.TextField(blank=True, null=True, verbose_name="AI Analiz Özeti")
     risk_score = models.IntegerField(default=0, verbose_name="Risk Skoru (0-10)")
     is_suspicious = models.BooleanField(default=False)
     detected_at = models.DateTimeField(auto_now_add=True)
@@ -174,21 +153,15 @@ class PackageSimulationReport(models.Model):
         ("completed", "Completed"),
         ("failed", "Failed"),
     )
-    client = models.ForeignKey(
-        Client, on_delete=models.CASCADE, related_name="package_simulations"
-    )
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="package_simulations")
     job_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     package_name = models.CharField(max_length=200)
     action_type = models.CharField(max_length=20, default="remove")
     status = models.CharField(
         max_length=20, choices=STATUS_CHOICES, default="pending", db_index=True
     )
-    raw_data = models.TextField(
-        blank=True, null=True, verbose_name="Ham Bağımlılık Verisi"
-    )
-    analysis_report = models.TextField(
-        blank=True, null=True, verbose_name="AI Risk Analizi"
-    )
+    raw_data = models.TextField(blank=True, null=True, verbose_name="Ham Bağımlılık Verisi")
+    analysis_report = models.TextField(blank=True, null=True, verbose_name="AI Risk Analizi")
     analysis_data = models.JSONField(default=dict, blank=True)
     risk_score = models.IntegerField(default=0, verbose_name="Risk Skoru (0-10)")
     error_message = models.TextField(blank=True, default="")
@@ -196,18 +169,14 @@ class PackageSimulationReport(models.Model):
     completed_at = models.DateTimeField(blank=True, null=True)
 
     class Meta:
-        indexes = [
-            models.Index(fields=["client", "-created_at"], name="psr_client_created")
-        ]
+        indexes = [models.Index(fields=["client", "-created_at"], name="psr_client_created")]
 
     def __str__(self):
         return f"{self.client.hostname} - {self.package_name} Simulation"
 
 
 class AgentEvent(models.Model):
-    client = models.ForeignKey(
-        Client, on_delete=models.CASCADE, related_name="agent_events"
-    )
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="agent_events")
     event_id = models.UUIDField()
     payload = models.JSONField(default=dict)
     received_at = models.DateTimeField(auto_now_add=True)
@@ -218,10 +187,6 @@ class AgentEvent(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(
-                fields=["client", "event_id"], name="ai_client_event_unique"
-            )
+            models.UniqueConstraint(fields=["client", "event_id"], name="ai_client_event_unique")
         ]
-        indexes = [
-            models.Index(fields=["processed_at", "retry_at"], name="ai_event_pending")
-        ]
+        indexes = [models.Index(fields=["processed_at", "retry_at"], name="ai_event_pending")]

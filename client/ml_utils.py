@@ -265,11 +265,14 @@ def train_personal_process_model(training_rows, contamination=0.03, min_samples=
         return None
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(X)
-    model = IsolationForest(
-        n_estimators=200, contamination=contamination, random_state=42, n_jobs=-1
-    )
+    if not 0 < contamination <= 0.5:
+        raise ValueError("Süreç aykırılık oranı 0 ile 0,5 arasında olmalıdır.")
+    model = IsolationForest(n_estimators=200, contamination="auto", random_state=42, n_jobs=1)
     model.fit(X_scaled)
-    training_scores = model.decision_function(X_scaled)
+    scores = model.score_samples(X_scaled)
+    model.offset_ = np.percentile(scores, 100.0 * contamination)
+    model.contamination = contamination
+    training_scores = scores - model.offset_
     score_q01 = float(np.quantile(training_scores, 0.01))
     score_q05 = float(np.quantile(training_scores, 0.05))
     score_median = float(np.median(training_scores))
@@ -294,8 +297,8 @@ def detect_personal_process_anomaly(saved_model, process_data):
         feature_row = build_process_features(process_data)
         df = pd.DataFrame([feature_row])[features]
         X_scaled = scaler.transform(df)
-        prediction = int(model.predict(X_scaled)[0])
         decision_score = float(model.decision_function(X_scaled)[0])
+        prediction = -1 if decision_score < 0 else 1
         score_q01 = saved_model.get("score_q01")
         if score_q01 is None:
             is_anomaly = prediction == -1
@@ -480,11 +483,25 @@ def predict_disk_failure(model, feature_data):
 APP_CLEANER_REPORT_VERSION = 2
 
 
+def valid_app_inventory(rows):
+    from .services.package_simulation import PACKAGE_NAME_RE
+
+    return (
+        isinstance(rows, list)
+        and all(
+            isinstance(row, dict)
+            and isinstance(row.get("package_name"), str)
+            and PACKAGE_NAME_RE.fullmatch(row["package_name"])
+            for row in rows
+        )
+        and len({row["package_name"] for row in rows}) == len(rows)
+    )
+
+
 def analyze_app_cleaner(app_data):
     import os
     import joblib
-    import numpy as np
-    import pandas as pd
+    from .services.package_simulation import CRITICAL_PACKAGES, PACKAGE_NAME_RE
 
     model_path = os.path.join(
         os.environ.get("AI_MODEL_DIR", "/app/models"), "app_cleaner_model.pkl"
@@ -553,11 +570,9 @@ def analyze_app_cleaner(app_data):
         if missing_features:
             return {"error": "Model için gerekli feature'lar eksik: " + ", ".join(missing_features)}
         X = df[features].replace([np.inf, -np.inf], 0).fillna(0)
-        X = df[features].copy()
-        X = X.replace([np.inf, -np.inf], 0).fillna(0)
         if not hasattr(pipeline, "predict_proba"):
             return {"error": "Model olasılık tahmini desteklemiyor."}
-        probabilities = pipeline.predict_proba(X)
+        probabilities = np.asarray(pipeline.predict_proba(X), dtype=float)
         if hasattr(pipeline, "classes_"):
             classes = list(pipeline.classes_)
         elif hasattr(pipeline, "named_steps") and len(pipeline.named_steps) > 0:
@@ -567,15 +582,16 @@ def analyze_app_cleaner(app_data):
             classes = list(final_estimator.classes_)
         else:
             return {"error": "Model sınıf bilgisi bulunamadı."}
-        if 1 in classes:
-            positive_class_index = classes.index(1)
-        elif True in classes:
-            positive_class_index = classes.index(True)
-        else:
-            return {"error": "Modelde silinebilir sınıf etiketi bulunamadı."}
-        silinebilir_olasiligi = probabilities[:, positive_class_index]
-        if not np.isfinite(silinebilir_olasiligi).all():
+        if len(classes) != 2 or set(classes) != {0, 1}:
+            return {"error": "Modelin uygulama sınıfları geçersiz."}
+        if (
+            probabilities.shape != (len(df), len(classes))
+            or not np.isfinite(probabilities).all()
+            or not ((probabilities >= 0) & (probabilities <= 1)).all()
+            or not np.allclose(probabilities.sum(axis=1), 1.0, rtol=1e-6, atol=1e-8)
+        ):
             return {"error": "Model geçersiz tahmin değerleri üretti."}
+        silinebilir_olasiligi = probabilities[:, classes.index(1)]
         df["silinebilir_olasiligi"] = silinebilir_olasiligi
         max_prob = float(df["silinebilir_olasiligi"].max())
         avg_usage_days = float(df["days_since_last_used"].mean())
@@ -583,16 +599,11 @@ def analyze_app_cleaner(app_data):
         logger.info(f"   - Max Silinebilirlik Olasılığı: %{round(max_prob * 100, 2)}")
         logger.info(f"   - Ortalama Son Kullanım: {round(avg_usage_days, 1)} gün.")
         korunan_paketler = {
-            "coreutils",
-            "bash",
+            *CRITICAL_PACKAGES,
+            "pmys-agent",
             "dash",
-            "systemd",
             "systemd-sysv",
-            "dpkg",
-            "apt",
             "apt-utils",
-            "sudo",
-            "libc6",
             "init",
             "login",
             "passwd",
@@ -603,9 +614,6 @@ def analyze_app_cleaner(app_data):
             "mount",
             "tar",
             "gzip",
-            "python3",
-            "network-manager",
-            "dbus",
             "udev",
             "procps",
             "hostname",
@@ -639,10 +647,18 @@ def analyze_app_cleaner(app_data):
         )
 
         def paket_korunuyor_mu(row):
-            package_name = str(row.get("package_name", "")).strip().lower()
-            if not package_name:
+            name = row.get("package_name")
+            if not isinstance(name, str) or not PACKAGE_NAME_RE.fullmatch(name):
                 return True
-            if row.get("usage_signal_available") is not True:
+            package_name = name.split(":", 1)[0]
+            raw = app_data[row.name]
+            if raw.get("usage_signal_available") is not True:
+                return True
+            if any(type(raw.get(key)) is not int or raw[key] < 0 for key in non_negative_cols):
+                return True
+            if any(
+                raw.get(key) not in (0, 1) for key in ("binary_exists", "is_background_service")
+            ):
                 return True
             if package_name in korunan_paketler:
                 return True
@@ -706,20 +722,23 @@ def analyze_load_trends(client_id):
     from django.utils.timezone import localtime, now
     from client.models import ClientLog
 
+    from .services.measurements import cpu_percent
+
+    end = now()
     logs = ClientLog.objects.filter(
-        client_id=client_id, action="system_stats_raw", timestamp__gte=now() - timedelta(days=7)
+        client_id=client_id,
+        action="system_stats_raw",
+        timestamp__gte=end - timedelta(days=7),
+        timestamp__lte=end,
     ).values("timestamp", "details")
     totals = [0.0] * 24
     counts = [0] * 24
     for log in logs.iterator():
         details = log["details"]
-        if not isinstance(details, dict):
+        if not isinstance(details, dict) or details.get("test_data") is True:
             continue
-        try:
-            cpu = float(details.get("cpu_usage", details.get("cpu")))
-        except (TypeError, ValueError):
-            continue
-        if 0 <= cpu <= 100:
+        cpu = cpu_percent(details)
+        if cpu is not None:
             hour = localtime(log["timestamp"]).hour
             totals[hour] += cpu
             counts[hour] += 1
@@ -836,8 +855,7 @@ def predict_system_crash(saved_model_dict, current_stats, previous_stats):
             ),
             "alert_probability_threshold": alert_threshold,
             "features": {
-                name: value if np.isfinite(value) else None
-                for name, value in feature_data.items()
+                name: value if np.isfinite(value) else None for name, value in feature_data.items()
             },
             "model_version": saved_model_dict.get("version", 1),
         }

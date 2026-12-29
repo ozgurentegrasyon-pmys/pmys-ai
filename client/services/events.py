@@ -13,15 +13,21 @@ logger = logging.getLogger(__name__)
 MODEL_EVENTS = ("package_simulation_result",)
 
 
-def process_next_event(*, model_only=None):
+def process_next_event(*, model_only=None, process_only=None):
     with transaction.atomic():
         pending = AgentEvent.objects.select_for_update(skip_locked=True).filter(
-            processed_at__isnull=True, retry_at__lte=now(), attempts__lt=5,
+            processed_at__isnull=True,
+            retry_at__lte=now(),
+            attempts__lt=5,
         )
         if model_only is True:
             pending = pending.filter(payload__action__in=MODEL_EVENTS)
         elif model_only is False:
             pending = pending.exclude(payload__action__in=MODEL_EVENTS)
+        if process_only is True:
+            pending = pending.filter(payload__action="process_telemetry")
+        elif process_only is False:
+            pending = pending.exclude(payload__action="process_telemetry")
         event = pending.order_by("received_at", "pk").first()
         if not event:
             return False

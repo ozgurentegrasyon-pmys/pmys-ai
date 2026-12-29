@@ -8,9 +8,11 @@ from rest_framework.decorators import api_view, renderer_classes
 from django.http import StreamingHttpResponse
 from rest_framework.renderers import BrowsableAPIRenderer, JSONRenderer
 from rest_framework.response import Response
+from rest_framework.exceptions import ValidationError as RequestValidationError
 
 from .ai_service import AIService, AIServiceUnavailable
-from .ml_utils import APP_CLEANER_REPORT_VERSION, analyze_app_cleaner
+from .ml_utils import analyze_app_cleaner, valid_app_inventory
+from .services.app_reports import inventory_rows, latest_report, save_report
 from .models import (
     Client,
     ClientLog,
@@ -21,6 +23,10 @@ from .serializers import (
     ClientLogSerializer,
     PackageSimulationReportSerializer,
 )
+from .services.chat_context import automatic_client_context, selected_client_context
+from .services.heartbeat import is_online, online_cutoff, online_filter
+from .services.inventory_query import requests_all_clients, validated_filters
+from .services.measurements import measured_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -50,12 +56,16 @@ class ClientLogViewSet(viewsets.ReadOnlyModelViewSet):
         if alert_type:
             queryset = queryset.filter(details__alert_type=alert_type[:100])
         if since:
-            since_datetime = parse_datetime(since)
-            if since_datetime is not None:
-                if is_naive(since_datetime):
-                    since_datetime = make_aware(since_datetime)
-                queryset = queryset.filter(timestamp__gte=since_datetime)
-        if log_type == "monitor":
+            try:
+                since_datetime = parse_datetime(since)
+            except (ValueError, OverflowError):
+                since_datetime = None
+            if since_datetime is None:
+                raise RequestValidationError({"since": "Geçerli bir başlangıç tarihi girin."})
+            if is_naive(since_datetime):
+                since_datetime = make_aware(since_datetime)
+            queryset = queryset.filter(timestamp__gte=since_datetime)
+        if log_type == "monitor" or (action == "system_stats_raw" and not log_type):
             return queryset.filter(action="system_stats_raw").order_by("-timestamp", "-pk")
         if log_type == "alerts":
             return queryset.filter(
@@ -66,8 +76,9 @@ class ClientLogViewSet(viewsets.ReadOnlyModelViewSet):
 
 @api_view(["POST"])
 def AnalyzeLogs(request):
-    log_id = request.data.get("log_id")
-    content = request.data.get("logs")
+    data = request.data if isinstance(request.data, dict) else {}
+    log_id = data.get("log_id")
+    content = data.get("logs")
     if log_id is not None:
         number = str(log_id)
         if (
@@ -81,7 +92,9 @@ def AnalyzeLogs(request):
             entry = ClientLog.objects.select_related("client").get(pk=int(number))
         except ClientLog.DoesNotExist:
             return Response({"error": "Günlük kaydı bulunamadı."}, status=404)
-        content = f"Cihaz: {entry.client.hostname}\nOlay: {entry.action}\nAyrıntılar: {entry.details}"
+        content = (
+            f"Cihaz: {entry.client.hostname}\nOlay: {entry.action}\nAyrıntılar: {entry.details}"
+        )
     if not isinstance(content, str) or not content.strip():
         return Response({"error": "İncelenecek kayıt bulunamadı."}, status=400)
     return Response(AIService().analyze_logs(content))
@@ -111,36 +124,30 @@ class ChatRenderer(JSONRenderer):
 @api_view(["POST"])
 @renderer_classes([JSONRenderer, BrowsableAPIRenderer, ChatRenderer])
 def admin_chatbot_view(request):
+    data = request.data if isinstance(request.data, dict) else {}
     try:
-        message = request.data.get("message")
-        client_uuid = request.data.get("client_uuid")
+        message = data.get("message")
+        client_uuid = data.get("client_uuid")
         if not isinstance(message, str) or not message.strip():
             return Response({"error": "Mesaj gerekli"}, status=400)
-        if client_uuid is not None and not isinstance(client_uuid, str):
+        if client_uuid is not None and (
+            not isinstance(client_uuid, str) or not client_uuid.strip()
+        ):
             return Response({"error": "Geçersiz istemci kimliği."}, status=400)
         if client_uuid:
-            client = Client.objects.filter(uuid=client_uuid).first()
+            client = Client.objects.filter(uuid=client_uuid.strip()).first()
             if client is None:
                 return Response({"error": "Seçilen istemci bulunamadı."}, status=404)
-            system_stats = {**(client.system_info or {}), "Hostname": client.hostname}
+            system_stats = selected_client_context(client, message)
         else:
-            devices = list(
-                Client.objects.filter(status="Online", is_active=True)
-                .exclude(system_info={})
-                .only("hostname", "system_info")[:2]
-            )
-            if len(devices) == 1:
-                system_stats = {**devices[0].system_info, "Hostname": devices[0].hostname}
-            elif devices:
-                system_stats = {"Durum": "Birden fazla istemci var. Ölçümler için Sistem analizi ekranında bir istemci seçin."}
-            else:
-                system_stats = {"Durum": "Çevrimiçi istemci ölçümü bulunamadı."}
+            system_stats = automatic_client_context(message)
         ai = AIService()
         if isinstance(request.accepted_renderer, ChatRenderer):
             result = ai.chat_with_admin(message, system_stats, live=True)
             return StreamingHttpResponse(
-                result, content_type="application/x-ndjson",
-                headers={"Cache-Control":"no-store", "X-Accel-Buffering":"no"},
+                result,
+                content_type="application/x-ndjson",
+                headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
             )
         result = ai.chat_with_admin(message, system_stats)
         return Response(result)
@@ -157,7 +164,8 @@ def admin_chatbot_view(request):
 
 @api_view(["POST"])
 def ai_optimize_policy(request):
-    content = request.data.get("config_content", "")
+    data = request.data if isinstance(request.data, dict) else {}
+    content = data.get("config_content", "")
     if not isinstance(content, str) or not content.strip():
         return Response({"error": "İncelenecek yapılandırmayı girin."}, status=400)
     ai = AIService()
@@ -166,9 +174,18 @@ def ai_optimize_policy(request):
 
 @api_view(["POST"])
 def ai_prioritize_patches(request):
-    sys_info = request.data.get("system_info", "Pardus 23")
-    cves = request.data.get("cve_list", "")
-    if not isinstance(cves, (str, list)) or not cves or not str(cves).strip():
+    data = request.data if isinstance(request.data, dict) else {}
+    sys_info = data.get("system_info", "Pardus")
+    cves = data.get("cve_list", "")
+    if not isinstance(sys_info, str) or not sys_info.strip():
+        return Response({"error": "İşletim sistemi bilgisi geçersiz."}, status=400)
+    if not (
+        isinstance(cves, str)
+        and cves.strip(" ,;\t\r\n")
+        or isinstance(cves, list)
+        and cves
+        and all(isinstance(row, str) and row.strip() for row in cves)
+    ):
         return Response({"error": "İncelenecek paket veya CVE kaydı girin."}, status=400)
     ai = AIService()
     return Response(ai.prioritize_patches(sys_info, cves))
@@ -177,7 +194,11 @@ def ai_prioritize_patches(request):
 @api_view(["POST"])
 def ai_generate_report(request):
     stats = request.data.get("ml_stats") if isinstance(request.data, dict) else None
-    if not isinstance(stats, (str, dict, list)) or not stats or (isinstance(stats, str) and not stats.strip()):
+    if (
+        not isinstance(stats, (str, dict, list))
+        or not stats
+        or (isinstance(stats, str) and not stats.strip())
+    ):
         return Response({"error": "Rapor için ölçüm verilerini girin."}, status=400)
     return Response(AIService().generate_ml_report(stats))
 
@@ -185,6 +206,9 @@ def ai_generate_report(request):
 @api_view(["GET"])
 def get_security_audits(request):
     clients = Client.objects.select_related("security_audit").order_by("hostname", "pk")
+    client_uuid = request.query_params.get("client_uuid")
+    if client_uuid:
+        clients = clients.filter(uuid=client_uuid)
     results = []
     for client in clients:
         audit = getattr(client, "security_audit", None)
@@ -204,7 +228,8 @@ def get_security_audits(request):
                 "config_content": "\n\n".join(config),
                 "pending_patches": (
                     ", ".join(str(item) for item in patches)
-                    if isinstance(patches, list) else str(patches)
+                    if isinstance(patches, list)
+                    else str(patches)
                 ),
             }
         )
@@ -216,25 +241,26 @@ def get_zombie_reports(request, uuid):
     from .models import ClientZombieReport
     from .serializers import ClientZombieReportSerializer
 
-    reports = ClientZombieReport.objects.filter(client__uuid=uuid).order_by(
-        "-timestamp"
-    )[:5]
+    reports = ClientZombieReport.objects.filter(client__uuid=uuid).order_by("-timestamp")[:5]
     serializer = ClientZombieReportSerializer(reports, many=True)
     return Response(serializer.data)
 
 
 @api_view(["POST"])
 def ai_generate_self_report(request):
-    client_uuid = request.data.get("client_uuid")
-    if not client_uuid:
-        return Response({"error": "client_uuid is required"}, status=400)
+    data = request.data if isinstance(request.data, dict) else {}
+    client_uuid = data.get("client_uuid")
+    if not isinstance(client_uuid, str) or not client_uuid.strip():
+        return Response({"error": "İstemci seçin."}, status=400)
     try:
-        client = Client.objects.get(uuid=client_uuid)
-        system_metrics = client.system_info or {}
-        if not isinstance(system_metrics, dict) or not any(
-            system_metrics.get(field) is not None
-            for field in ("cpu_usage", "ram_usage", "disk_usage", "uptime_hours", "process_count")
-        ):
+        client = Client.objects.get(uuid=client_uuid.strip())
+        if client.measurements_stale:
+            return Response(
+                {"error": "Son bildirimde sistem ölçümü alınamadı. Yeni bir bildirim bekleyin."},
+                status=400,
+            )
+        system_metrics = measured_metrics(client.system_info)
+        if not system_metrics:
             return Response({"error": "Bu istemciden henüz sistem ölçümü alınmadı."}, status=400)
         security_data = {}
         try:
@@ -253,9 +279,7 @@ def ai_generate_self_report(request):
         from .models import ClientZombieReport
 
         zombie_report = (
-            ClientZombieReport.objects.filter(client=client)
-            .order_by("-timestamp")
-            .first()
+            ClientZombieReport.objects.filter(client=client).order_by("-timestamp").first()
         )
         zombie_data = {}
         if zombie_report:
@@ -274,204 +298,162 @@ def ai_generate_self_report(request):
         ClientLog.objects.create(client=client, action="AI_SELF_REPORT", details=result)
         return Response(result)
     except Client.DoesNotExist:
-        return Response(
-            {"error": f"Client with uuid {client_uuid} not found"}, status=404
-        )
+        return Response({"error": "İstemci bulunamadı."}, status=404)
     except AIServiceUnavailable:
         raise
-    except Exception as e:
-        import traceback
-
-        logger.info(f"ERROR in ai_generate_self_report: {str(e)}")
-        traceback.print_exc()
-        return Response({"error": str(e)}, status=500)
+    except Exception:
+        logger.exception("Sistem raporu oluşturulamadı.")
+        return Response({"error": "Sistem raporu oluşturulamadı."}, status=500)
 
 
 @api_view(["POST"])
 def ai_query_clients(request):
+    if not isinstance(request.data, dict):
+        return Response({"error": "İstek biçimi geçersiz."}, status=400)
     query = request.data.get("query")
     if not isinstance(query, str) or not query.strip():
         return Response({"error": "Sorgu boş olamaz."}, status=400)
     query = query.strip()
     if len(query) > 1000:
         return Response({"error": "Sorgu en fazla 1000 karakter olabilir."}, status=400)
-    all_clients = query.casefold().strip(" .?!") in {
-        "hepsi", "tümü", "tüm kayıtlar", "tüm cihazlar", "tüm istemciler",
-        "tüm cihazları göster", "tüm istemcileri göster",
-    }
+    all_clients = requests_all_clients(query)
     if all_clients:
         analysis = {"filters": {}, "explanation": "Tüm istemciler"}
     else:
         analysis = AIService().translate_query_to_orm(query)
     filters = analysis.get("filters") if isinstance(analysis, dict) else None
-    if not isinstance(filters, dict) or len(filters) > 12 or (not filters and not all_clients):
-        return Response({"error": "Sorgu anlaşılamadı. İstemci adı veya ölçüm sınırı belirtin."}, status=400)
-    safe = {}
-    text_fields = {
-        key + suffix
-        for key in ("hostname", "ip_address")
-        for suffix in ("", "__iexact", "__icontains", "__istartswith")
-    }
-    metrics = {
-        f"system_info__{metric}__{op}"
-        for metric in (
-            "cpu_usage",
-            "ram_usage",
-            "disk_usage",
-            "uptime_hours",
-            "process_count",
-        )
-        for op in ("gt", "gte", "lt", "lte", "exact")
-    }
-    for key, value in filters.items():
-        if key in text_fields and isinstance(value, str) and 0 < len(value.strip()) <= 200:
-            safe[key] = value.strip()
-        elif key in {"status", "status__iexact"} and isinstance(value, str) and value.lower() in {"online", "offline"}:
-            safe["status"] = value.capitalize()
-        elif key in metrics and type(value) in (float, int) and 0 <= value <= 1e9:
-            safe[key] = value
-        elif key == "last_seen_days_ago" and type(value) is int and 0 <= value <= 3650:
-            safe["last_seen__lt"] = django_now() - timedelta(days=value)
-        else:
-            return Response({"error": "Desteklenmeyen cihaz filtresi."}, status=400)
-    clients = Client.objects.prefetch_related("users_logged_in").filter(**safe).order_by("pk")
+    try:
+        safe, bounds = validated_filters(filters, allow_empty=all_clients)
+    except ValueError as error:
+        return Response({"error": str(error)}, status=400)
+    cutoff = online_cutoff()
+    clients = Client.objects.prefetch_related("users_logged_in").order_by("pk")
+    if bounds:
+        clients = clients.filter(measurements_stale=False)
+    if "status" in safe:
+        connected = online_filter(cutoff)
+        clients = clients.filter(connected if safe["status"] == "Online" else ~connected)
+    clients = clients.filter(**{k: v for k, v in safe.items() if k != "status"}).filter(**bounds)
     explanation = analysis.get("explanation")
     if not isinstance(explanation, str) or not explanation.strip():
         explanation = "Sorguyla eşleşen istemciler"
-    return Response({
-        "results": ClientSerializer(clients, many=True).data,
-        "explanation": explanation,
-        "applied_filters": safe,
-    })
+    return Response(
+        {
+            "results": ClientSerializer(clients, many=True, context={"online_cutoff": cutoff}).data,
+            "explanation": explanation,
+            "applied_filters": safe,
+        }
+    )
 
 
 @api_view(["POST"])
 def simulate_package_impact(request):
-    client_uuid = request.data.get("client_uuid")
-    package_name = request.data.get("package_name")
-    action = request.data.get("action", "remove")
-    if not client_uuid or not package_name:
-        return Response({"error": "client_uuid ve package_name gerekli."}, status=400)
-    try:
-        from .services.messaging import send_package_check
-        from .services.package_simulation import validate_request
+    from .services.messaging import send_package_check
+    from .services.package_simulation import validate_request
 
-        package_name, action = validate_request(package_name, action)
-        client = Client.objects.get(uuid=client_uuid)
-        report = PackageSimulationReport.objects.create(
-            client=client, package_name=package_name, action_type=action
+    if not isinstance(request.data, dict):
+        return Response({"error": "İstemci ve paket bilgilerini kontrol edin."}, status=400)
+    client_uuid = request.data.get("client_uuid")
+    if not isinstance(client_uuid, str) or not client_uuid.strip() or len(client_uuid) > 200:
+        return Response({"error": "Paketin inceleneceği istemciyi seçin."}, status=400)
+    try:
+        package_name, action = validate_request(
+            request.data.get("package_name"), request.data.get("action", "remove")
         )
-        try:
-            send_package_check(client_uuid, package_name, action, report.job_id)
-        except Exception as exc:
-            report.status = "failed"
-            report.error_message = str(exc)[:4000]
-            report.save(update_fields=["status", "error_message"])
-            return Response(
-                {"error": "Ajan kuyruğuna bağlanılamadı.", "job_id": report.job_id},
-                status=503,
-            )
-        return Response(
-            {
-                "job_id": report.job_id,
-                "status": report.status,
-                "message": f"{package_name} için gerçek ajan verisi bekleniyor.",
-            },
-            status=202,
-        )
+        client = Client.objects.get(uuid=client_uuid.strip())
     except Client.DoesNotExist:
         return Response({"error": "İstemci bulunamadı."}, status=404)
     except ValueError as exc:
         return Response({"error": str(exc)}, status=400)
-    except Exception as e:
-        return Response({"error": str(e)}, status=500)
+    if not client.pmys_device_id:
+        return Response({"error": "İstemcinin PMYS ajan kaydı yok."}, status=409)
+    if not is_online(client):
+        return Response({"error": "İstemci çevrimdışı. Bağlandığında yeniden deneyin."}, status=409)
+    info = client.system_info if isinstance(client.system_info, dict) else {}
+    if "agent_actions" in info:
+        actions = info["agent_actions"]
+        if not isinstance(actions, list) or "package_dependency_check" not in actions:
+            return Response(
+                {"error": "Bu ajan paket bağımlılığı sorgusunu desteklemiyor."}, status=409
+            )
+    report = PackageSimulationReport.objects.create(
+        client=client, package_name=package_name, action_type=action
+    )
+    try:
+        send_package_check(client.uuid, package_name, action, report.job_id)
+    except Exception as exc:
+        logger.warning("Paket sorgusu sıraya alınamadı (%s).", type(exc).__name__)
+        message = "Paket sorgusu ajana iletilemedi. İstemci bağlantısını kontrol edin."
+        PackageSimulationReport.objects.filter(pk=report.pk, status="pending").update(
+            status="failed", error_message=message, completed_at=django_now()
+        )
+        return Response({"error": message, "job_id": report.job_id}, status=503)
+    return Response(
+        {
+            "job_id": report.job_id,
+            "status": report.status,
+            "message": f"{package_name} için istemciden bağımlılık bilgileri bekleniyor.",
+        },
+        status=202,
+    )
 
 
 @api_view(["GET"])
 def package_simulation_status(request, job_id):
     try:
-        report = PackageSimulationReport.objects.select_related("client").get(
-            job_id=job_id
-        )
+        report = PackageSimulationReport.objects.select_related("client").get(job_id=job_id)
     except PackageSimulationReport.DoesNotExist:
         return Response({"error": "Rapor bulunamadı."}, status=404)
     if report.status == "pending":
         from .services.package_simulation import expire_stale_package_simulations
 
-        if expire_stale_package_simulations(report):
-            report.refresh_from_db()
+        expire_stale_package_simulations(report)
+        report.refresh_from_db()
     return Response(PackageSimulationReportSerializer(report).data)
 
 
 @api_view(["POST"])
 def ai_maintenance_planner(request):
-    client_uuid = request.data.get("client_uuid")
-    if not client_uuid:
-        return Response(
-            {"error": "İstemci kimliği (client_uuid) gereklidir."}, status=400
-        )
+    data = request.data if isinstance(request.data, dict) else {}
+    client_uuid = data.get("client_uuid")
+    if not isinstance(client_uuid, str) or not client_uuid.strip():
+        return Response({"error": "İstemci seçin."}, status=400)
     try:
-        client = Client.objects.get(uuid=client_uuid)
+        client = Client.objects.get(uuid=client_uuid.strip())
         from .ml_utils import analyze_load_trends
 
         trends = analyze_load_trends(client.id)
-        if not any(
-            row["load"] is not None and trends[(hour + 1) % 24]["load"] is not None
-            for hour, row in enumerate(trends)
-        ):
-            return Response({
-                "trends": trends,
-                "hostname": client.hostname,
-                "suggestion": None,
-                "message": "Bakım aralığı önermek için art arda iki saate ait işlemci ölçümü gerekiyor.",
-            })
-        ai = AIService()
-        suggestion = ai.suggest_maintenance_window(trends, client.hostname)
-        return Response(
-            {"trends": trends, "suggestion": suggestion, "hostname": client.hostname}
-        )
+        suggestion = AIService.suggest_maintenance_window(trends)
+        if not suggestion:
+            return Response(
+                {
+                    "trends": trends,
+                    "hostname": client.hostname,
+                    "suggestion": None,
+                    "message": "Bakım aralığı önermek için art arda iki saate ait işlemci ölçümü gerekiyor.",
+                }
+            )
+        return Response({"trends": trends, "suggestion": suggestion, "hostname": client.hostname})
     except Client.DoesNotExist:
         return Response({"error": "İstemci bulunamadı."}, status=404)
-    except AIServiceUnavailable:
-        raise
-    except Exception as e:
-        return Response({"error": str(e)}, status=500)
+    except Exception:
+        logger.exception("Bakım planı oluşturulamadı.")
+        return Response({"error": "Bakım planı oluşturulamadı."}, status=500)
 
 
 @api_view(["POST"])
 def analyze_app_usage(request):
+    if not isinstance(request.data, dict):
+        return Response({"error": "İstek biçimi geçersiz."}, status=400)
     client_uuid = request.data.get("client_uuid")
-    if not client_uuid:
-        return Response(
-            {"error": "İstemci kimliği (client_uuid) gereklidir."}, status=400
-        )
+    if not isinstance(client_uuid, str) or not client_uuid.strip():
+        return Response({"error": "İstemci seçin."}, status=400)
+    client_uuid = client_uuid.strip()
     try:
         client = Client.objects.get(uuid=client_uuid)
-        raw_data_log = (
-            ClientLog.objects.filter(client=client, action="app_usage_data")
-            .order_by("-timestamp")
-            .first()
-        )
-        latest_report = (
-            ClientLog.objects.filter(client=client, action="APP_CLEANER_REPORT")
-            .order_by("-timestamp")
-            .first()
-        )
-        if latest_report:
-            report_details = latest_report.details
-            report_schema_is_current = (
-                isinstance(report_details, dict)
-                and report_details.get("report_version") == APP_CLEANER_REPORT_VERSION
-            )
-            report_is_current = report_schema_is_current and (
-                raw_data_log is None
-                or latest_report.timestamp >= raw_data_log.timestamp
-            )
-            if report_is_current:
-                logger.info(
-                    f" APP CLEANER CACHE: {client.hostname} için güncel hazır rapor bulundu."
-                )
-                return Response(latest_report.details)
+        raw_data_log, cached = latest_report(client)
+        if cached is not None:
+            return Response(cached)
         if raw_data_log is None:
             return Response(
                 {
@@ -482,39 +464,29 @@ def analyze_app_usage(request):
                     "message": "Sistemde tarama verisi bulunamadı. Lütfen ajanın çalışır durumda olduğundan emin olun.",
                 }
             )
-        app_data = raw_data_log.details
-        if isinstance(app_data, dict) and "app_data" in app_data:
-            app_data = app_data["app_data"]
-        if not isinstance(app_data, list):
+        app_data = inventory_rows(raw_data_log)
+        if not valid_app_inventory(app_data):
             return Response(
-                {"error": "App Cleaner ham veri formatı geçersiz."}, status=500
+                {"error": "Uygulama listesi eksik. Yeni bir ölçüm bekleniyor."}, status=422
             )
-        logger.info(
-            f" APP CLEANER ANALYSIS: {client.hostname} için en güncel ham veri analiz ediliyor."
-        )
         result = analyze_app_cleaner(app_data)
-        if not isinstance(result, dict) or result.get("error"):
+        saved = save_report(raw_data_log, result)
+        if saved is None:
             return Response(
-                (
-                    result
-                    if isinstance(result, dict)
-                    else {"error": "App Cleaner analizi başarısız."}
-                ),
-                status=500,
+                {"error": "Uygulama kullanım raporu hazırlanamadı. Yeniden deneyin."}, status=503
             )
-        ClientLog.objects.create(
-            client=client, action="APP_CLEANER_REPORT", details=result
-        )
-        return Response(result)
+        return Response(saved)
     except Client.DoesNotExist:
         return Response({"error": "Makine bulunamadı."}, status=404)
 
 
 @api_view(["POST"])
 def analyze_behavior_view(request):
-    from datetime import timedelta
+    if not isinstance(request.data, dict):
+        return Response({"error": "İstek biçimi geçersiz."}, status=400)
     from django.utils.timezone import now, localtime
     from client.adaptive_behavior import (
+        activity_sample,
         get_user_behavior_model,
         normalize_behavior_username,
         USER_BEHAVIOR_BASELINE_DAYS,
@@ -522,35 +494,44 @@ def analyze_behavior_view(request):
 
     client_uuid = request.data.get("client_uuid")
     requested_username = request.data.get("username")
-    if not client_uuid:
-        return Response(
-            {"error": "İstemci kimliği (client_uuid) gereklidir."}, status=400
-        )
+    if not isinstance(client_uuid, str) or not client_uuid.strip():
+        return Response({"error": "İstemci seçin."}, status=400)
+    client_uuid = client_uuid.strip()
+    if "username" in request.data and (
+        not isinstance(requested_username, str) or not 0 < len(requested_username.strip()) <= 150
+    ):
+        return Response({"error": "Geçerli bir kullanıcı adı girin."}, status=400)
     try:
         client = Client.objects.get(uuid=client_uuid)
         username = normalize_behavior_username(requested_username) if requested_username else None
-        cutoff = now() - timedelta(days=USER_BEHAVIOR_BASELINE_DAYS)
-        logs = ClientLog.objects.filter(
-            client=client, action="user_activity", timestamp__gte=cutoff
-        ).order_by("-timestamp", "-pk").values("timestamp", "details")
+        end = now()
+        logs = (
+            ClientLog.objects.filter(
+                client=client,
+                action="user_activity",
+                timestamp__lte=end,
+                timestamp__gte=end - timedelta(days=USER_BEHAVIOR_BASELINE_DAYS),
+            )
+            .order_by("-timestamp", "-pk")
+            .values("timestamp", "details")
+        )
         activity_rows = []
+        users = set()
+        days = set()
+        last_sample_at = None
         for log in logs.iterator():
-            details = log["details"]
-            if not isinstance(details, dict) or details.get("test_data") is True:
+            sample = activity_sample(log["details"])
+            if sample is None:
                 continue
-            if details.get("sensor_available", True) is False:
-                continue
-            candidate = normalize_behavior_username(details.get("username"))
-            if candidate == "unknown" or (username and candidate != username):
-                continue
-            try:
-                activity_score = float(details.get("activity_score"))
-            except (ValueError, TypeError):
-                continue
-            if not 0.0 <= activity_score <= 100.0:
+            candidate, activity_score = sample
+            users.add(candidate)
+            if username and candidate != username:
                 continue
             username = candidate
             timestamp = localtime(log["timestamp"])
+            days.add(timestamp.date())
+            if last_sample_at is None:
+                last_sample_at = timestamp.isoformat()
             activity_rows.append(
                 {
                     "hour": timestamp.hour,
@@ -558,16 +539,27 @@ def analyze_behavior_view(request):
                     "activity_score": activity_score,
                 }
             )
+        summary = {
+            "client_uuid": str(client.uuid),
+            "hostname": client.hostname,
+            "username": username,
+            "available_users": sorted(users),
+            "sample_days": len(days),
+            "last_sample_at": last_sample_at,
+            "valid_sample_count": len(activity_rows),
+        }
         if not activity_rows:
-            return Response({
-                "client_uuid": str(client.uuid),
-                "hostname": client.hostname,
-                "valid_sample_count": 0,
-                "message": (
-                    "Bu istemcide henüz masaüstü etkinliği ölçülemedi. "
-                    "Kullanıcı oturum açtıktan sonra ajanın ilk ölçümünü bekleyin."
-                ),
-            })
+            return Response(
+                {
+                    **summary,
+                    "message": (
+                        "Seçilen hesap için bu dönemde ölçüm bulunamadı."
+                        if requested_username
+                        else "Bu istemcide henüz masaüstü etkinliği ölçülemedi. "
+                        "Kullanıcı oturum açtıktan sonra ajanın ilk ölçümünü bekleyin."
+                    ),
+                }
+            )
         behavior_state = get_user_behavior_model(client, username)
         hour_values = {hour: [] for hour in range(24)}
         weekday_values = {weekday: [] for weekday in range(7)}
@@ -606,9 +598,7 @@ def analyze_behavior_view(request):
             values = weekday_values[weekday]
             if not values:
                 continue
-            gun_bazli_ortalama[weekday_names[weekday]] = round(
-                sum(values) / len(values), 2
-            )
+            gun_bazli_ortalama[weekday_names[weekday]] = round(sum(values) / len(values), 2)
         average_activity = round(sum(all_scores) / len(all_scores), 2)
         cluster_profiles = {}
         anomaly_threshold = None
@@ -618,9 +608,7 @@ def analyze_behavior_view(request):
             anomaly_threshold = bundle.get("anomaly_threshold")
         return Response(
             {
-                "client_uuid": str(client.uuid),
-                "hostname": client.hostname,
-                "username": username,
+                **summary,
                 "mesai_saatleri": mesai_saatleri,
                 "mola_saatleri": mola_saatleri,
                 "pasif_saatler": pasif_saatler,
@@ -628,7 +616,6 @@ def analyze_behavior_view(request):
                 "ortalama_aktivite": average_activity,
                 "saatlik_ortalama_aktivite": saatlik_ortalama,
                 "gun_bazli_ortalama_aktivite": gun_bazli_ortalama,
-                "valid_sample_count": len(activity_rows),
                 "model_ready": behavior_state.get("ready", False),
                 "model_source": behavior_state.get("source"),
                 "learning_reason": behavior_state.get("reason"),
@@ -640,5 +627,6 @@ def analyze_behavior_view(request):
         )
     except Client.DoesNotExist:
         return Response({"error": "Makine bulunamadı."}, status=404)
-    except Exception as e:
-        return Response({"error": str(e)}, status=500)
+    except Exception:
+        logger.exception("Kullanım profili hesaplanamadı.")
+        return Response({"error": "Kullanım profili hesaplanamadı."}, status=500)

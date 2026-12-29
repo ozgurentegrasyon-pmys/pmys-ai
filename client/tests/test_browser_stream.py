@@ -19,9 +19,7 @@ class BrowserChatTests(GatewayTestCase):
         )
 
     def events(self, frames):
-        transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, stream=frames)
-        )
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=frames))
         return chat_events(
             "http://fixture/api/chat",
             {},
@@ -45,18 +43,14 @@ class BrowserChatTests(GatewayTestCase):
         )
         with (
             patch.object(AIService, "ensure_available"),
-            patch(
-                "client.ai_service.chat_events", return_value=self.events(frames)
-            ) as call,
+            patch("client.ai_service.chat_events", return_value=self.events(frames)) as call,
         ):
             response = self.ask()
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response["Content-Type"], "application/x-ndjson")
             output = iter(response.streaming_content)
             self.assertEqual(next(output), b"\n")
-            self.assertEqual(
-                json.loads(next(output)), {"type": "text", "text": "Merhaba"}
-            )
+            self.assertEqual(json.loads(next(output)), {"type": "text", "text": "Merhaba"})
             self.assertFalse(frames.closed)
             self.assertEqual(
                 [json.loads(line) for line in output],

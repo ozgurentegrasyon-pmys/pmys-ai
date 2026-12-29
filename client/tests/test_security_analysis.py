@@ -12,8 +12,12 @@ class SecurityAnalysisTests(GatewayTestCase):
     @patch.object(AIService, "_send_request_to_colab")
     def test_invalid_request_does_not_call_the_model(self, model):
         for payload in (
-            [], {}, {"content": " "}, {"content": {"key": 1}},
-            {"content": "test", "type": "unknown"}, {"content": "test", "type": []},
+            [],
+            {},
+            {"content": " "},
+            {"content": {"key": 1}},
+            {"content": "test", "type": "unknown"},
+            {"content": "test", "type": []},
         ):
             with self.subTest(payload=payload):
                 self.assertEqual(self.post(payload).status_code, 400)

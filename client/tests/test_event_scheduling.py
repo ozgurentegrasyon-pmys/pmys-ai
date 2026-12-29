@@ -12,6 +12,7 @@ from client.tests.test_integration import GatewayTestCase
 class EventSchedulingTests(GatewayTestCase):
     def test_telemetry_can_pass_a_waiting_analysis(self):
         device = Client.objects.create(uuid="event-test", hostname="test")
+
         def create(action):
             return AgentEvent.objects.create(
                 client=device, payload={"action": action}, event_id=uuid4(), retry_at=now()
@@ -33,4 +34,20 @@ class EventSchedulingTests(GatewayTestCase):
         for action in MODEL_EVENTS:
             AgentEvent.objects.create(client=device, payload={"action": action}, event_id=uuid4())
         self.assertFalse(process_next_event(model_only=False))
-        self.assertEqual(AgentEvent.objects.filter(processed_at=None, attempts=0).count(), len(MODEL_EVENTS))
+        self.assertEqual(
+            AgentEvent.objects.filter(processed_at=None, attempts=0).count(), len(MODEL_EVENTS)
+        )
+
+    def test_process_training_is_independent_of_task_results_and_model_requests(self):
+        device = Client.objects.create(uuid="process-queue", hostname="test")
+        for action in ("process_telemetry", "package_simulation_result", "policy_result"):
+            AgentEvent.objects.create(client=device, payload={"action": action}, event_id=uuid4())
+        with patch.object(apps.get_app_config("client"), "process_telemetry") as process:
+            self.assertTrue(process_next_event(model_only=False, process_only=False))
+            process.assert_called_once_with({"action": "policy_result"})
+            self.assertFalse(process_next_event(model_only=False, process_only=False))
+            self.assertTrue(process_next_event(process_only=True))
+            process.assert_called_with({"action": "process_telemetry"})
+            self.assertTrue(process_next_event(model_only=True))
+            process.assert_called_with({"action": "package_simulation_result"})
+            self.assertFalse(process_next_event())

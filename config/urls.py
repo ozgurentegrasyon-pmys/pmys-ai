@@ -12,8 +12,16 @@ admin.site.index_title = "Kullanıcı ve grup yönetimi"
 admin.site.site_url = "/modules/ai/"
 
 urlpatterns = [
-    re_path(r"^static/admin/(?P<path>.+)$", serve, {"document_root": Path(admin.__file__).parent / "static/admin"}),
-    re_path(r"^static/rest_framework/(?P<path>.+)$", serve, {"document_root": Path(rest_framework.__file__).parent / "static/rest_framework"}),
+    re_path(
+        r"^static/admin/(?P<path>.+)$",
+        serve,
+        {"document_root": Path(admin.__file__).parent / "static/admin"},
+    ),
+    re_path(
+        r"^static/rest_framework/(?P<path>.+)$",
+        serve,
+        {"document_root": Path(rest_framework.__file__).parent / "static/rest_framework"},
+    ),
     path("health/", health),
     path("internal/agent/heartbeat", heartbeat),
     path("internal/agent/result", task_result),

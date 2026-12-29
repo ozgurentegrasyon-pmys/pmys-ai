@@ -15,9 +15,9 @@ from .serializers import (
 
 
 class UserViewSet(viewsets.ModelViewSet):
-    queryset = User.objects.prefetch_related(
-        "groups__organization", "policies"
-    ).order_by("username")
+    queryset = User.objects.prefetch_related("groups__organization", "policies").order_by(
+        "username"
+    )
     serializer_class = UserSerializer
 
     @action(detail=False, methods=["post"], url_path="session-target")
@@ -33,9 +33,7 @@ class UserViewSet(viewsets.ModelViewSet):
             raise ValidationError({"detail": "Geçerli bir yerel oturum adı girin."})
         email = User.session_email(name)
         try:
-            user, created = User.objects.get_or_create(
-                username=name, defaults={"email": email}
-            )
+            user, created = User.objects.get_or_create(username=name, defaults={"email": email})
         except IntegrityError:
             if not User.objects.exclude(username=name).filter(email=email).exists():
                 raise
@@ -59,17 +57,16 @@ class UserViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def session_rules(self, request):
         from policy.delivery import (
+            queue_user_policies,
             synchronize_user_assignments,
             validate_policy,
             validate_recipient,
         )
-        from policy.models import Policy
+        from policy.models import Policy, PolicyDelivery
 
         data = SessionRulesSerializer(data=request.data)
         if not data.is_valid():
-            raise ValidationError(
-                {"detail": "Kullanıcı ve kural seçimlerini kontrol edin."}
-            )
+            raise ValidationError({"detail": "Kullanıcı ve kural seçimlerini kontrol edin."})
         ids = set(data.validated_data["user_ids"])
         wanted = set(data.validated_data["policy_ids"])
         preserve = set(data.validated_data.get("preserve_policy_ids", []))
@@ -77,20 +74,25 @@ class UserViewSet(viewsets.ModelViewSet):
             raise ValidationError({"detail": "Aynı kural için iki farklı seçim yapılamaz."})
         users = list(User.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
         policies = list(
-            Policy.objects.select_related("policy_type")
-            .filter(pk__in=wanted)
-            .order_by("pk")
+            Policy.objects.select_related("policy_type").filter(pk__in=wanted).order_by("pk")
         )
-        if len(users) != len(ids) or len(policies) != len(wanted):
+        if (
+            len(users) != len(ids)
+            or len(policies) != len(wanted)
+            or (preserve and Policy.objects.filter(pk__in=preserve).count() != len(preserve))
+        ):
             raise ValidationError(
-                {
-                    "detail": "Seçilen oturum hedeflerinden veya kurallardan biri artık mevcut değil."
-                }
+                {"detail": "Seçilen oturum hedeflerinden veya kurallardan biri artık mevcut değil."}
             )
         for policy in policies:
             validate_policy(policy)
             for user in users:
                 validate_recipient(policy, user.username)
+        failed = set(
+            PolicyDelivery.objects.filter(
+                user_id__in=ids, policy_id__in=wanted, status="failed"
+            ).values_list("user_id", flat=True)
+        )
         changed = 0
         for user in users:
             direct = set(user.policies.values_list("pk", flat=True))
@@ -98,7 +100,11 @@ class UserViewSet(viewsets.ModelViewSet):
             selected = wanted | ((direct | assigned) & preserve)
             if direct != selected or assigned != selected:
                 user.policies.set(selected)
-                synchronize_user_assignments(user)
+                synchronize_user_assignments(user, retry_policy_ids=wanted)
+                changed += 1
+            elif user.pk in failed and queue_user_policies(
+                user, retry_failed=True, retry_policy_ids=wanted
+            ):
                 changed += 1
         return Response({"updated": changed})
 
@@ -126,9 +132,7 @@ class UserViewSet(viewsets.ModelViewSet):
 
 class GroupViewSet(viewsets.ModelViewSet):
     queryset = (
-        Group.objects.select_related("organization")
-        .prefetch_related("users")
-        .order_by("name")
+        Group.objects.select_related("organization").prefetch_related("users").order_by("name")
     )
     serializer_class = GroupSerializer
 

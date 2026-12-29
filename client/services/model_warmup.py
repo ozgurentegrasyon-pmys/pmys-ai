@@ -7,7 +7,7 @@ from pathlib import Path
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
 
-from client.ai_service import AIService
+from client.ai_service import AIService, AIServiceUnavailable
 
 logger = logging.getLogger(__name__)
 STATE = Path("/app/data/model-warmup.lock")
@@ -74,7 +74,7 @@ def model_status(request):
             available = model_list(service, "/api/tags")
             if any(model_tag(row["name"]) == model_tag(name) for row in available):
                 status = "idle"
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (AIServiceUnavailable, OSError, ValueError, TypeError, KeyError, AttributeError):
         pass
     result = JsonResponse({"model": name, "status": status})
     result["Cache-Control"] = "no-store"
@@ -118,7 +118,8 @@ class Warmup:
             running = {model_tag(row["name"]) for row in rows}
             previous = (
                 model_tag(self.prepared[1])
-                if self.prepared is not None and self.prepared[0] == service.host else None
+                if self.prepared is not None and self.prepared[0] == service.host
+                else None
             )
             if running and target not in running and running != {previous}:
                 self.mark(key, "idle")
@@ -135,9 +136,11 @@ class Warmup:
                 timeout=(service.connect_timeout, service.max_read_timeout),
             )
             response.raise_for_status()
-            if response.json().get("done") is not True or not is_ready(service, model_list(service, "/api/ps")):
+            if response.json().get("done") is not True or not is_ready(
+                service, model_list(service, "/api/ps")
+            ):
                 raise ValueError("Model belleğe yüklenemedi.")
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (AIServiceUnavailable, OSError, ValueError, TypeError, KeyError, AttributeError):
             self.mark(key, "unavailable")
             raise
         self.prepared = key
@@ -156,7 +159,14 @@ def maintain_model():
                     try:
                         worker.check()
                         delay = 5
-                    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                    except (
+                        AIServiceUnavailable,
+                        OSError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                        AttributeError,
+                    ) as exc:
                         if delay == 5:
                             logger.warning("Model hazırlığı ertelendi (%s).", type(exc).__name__)
                         time.sleep(delay)

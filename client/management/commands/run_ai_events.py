@@ -10,10 +10,10 @@ from client.services.model_loader import load_active_models
 from policy.delivery import process_next_policy_delivery
 
 
-def process_model_event():
+def process_background_event(filters):
     close_old_connections()
     try:
-        return process_next_event(model_only=True)
+        return process_next_event(**filters)
     finally:
         close_old_connections()
 
@@ -29,17 +29,24 @@ class Command(BaseCommand):
             process_next_event()
             process_next_policy_delivery()
             return
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="pmys-analysis") as pool:
-            analysis = None
-            next_check = 0.0
+        queues = ({"model_only": True}, {"process_only": True})
+        running = {}
+        next_check = [0.0] * len(queues)
+        with ThreadPoolExecutor(
+            max_workers=len(queues), thread_name_prefix="pmys-analysis"
+        ) as pool:
             while True:
                 close_old_connections()
-                if analysis is not None and analysis.done():
-                    next_check = time.monotonic() + (0 if analysis.result() else 2)
-                    analysis = None
-                if analysis is None and time.monotonic() >= next_check:
-                    analysis = pool.submit(process_model_event)
-                processed = process_next_event(model_only=False)
+                for index, filters in enumerate(queues):
+                    future = running.get(index)
+                    if future is not None:
+                        if not future.done():
+                            continue
+                        next_check[index] = time.monotonic() + (0 if future.result() else 2)
+                        del running[index]
+                    if time.monotonic() >= next_check[index]:
+                        running[index] = pool.submit(process_background_event, filters)
+                processed = process_next_event(model_only=False, process_only=False)
                 policy_processed = process_next_policy_delivery()
                 if not processed and not policy_processed:
                     time.sleep(2)

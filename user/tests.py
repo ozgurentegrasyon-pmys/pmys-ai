@@ -27,14 +27,10 @@ class SessionRuleTests(GatewayTestCase):
 
     def test_target_creation_is_explicit_idempotent_and_does_not_assign(self):
         self.assertEqual(
-            self.client.post(
-                self.target_url, {}, HTTP_X_PMYS_INTERNAL="wrong"
-            ).status_code,
+            self.client.post(self.target_url, {}, HTTP_X_PMYS_INTERNAL="wrong").status_code,
             403,
         )
-        self.assertEqual(
-            self.post(self.target_url, {"username": "bad name"}).status_code, 400
-        )
+        self.assertEqual(self.post(self.target_url, {"username": "bad name"}).status_code, 400)
         self.assertEqual(
             self.post(
                 self.target_url, {"username": "new.target", "policies": [self.lock.pk]}
@@ -113,9 +109,7 @@ class SessionRuleTests(GatewayTestCase):
             set(PolicyAssignment.objects.values_list("policy_id", flat=True)),
             {self.lock.pk},
         )
-        self.assertEqual(
-            self.post(self.rules_url, {**body, "user_ids": [99999]}).status_code, 400
-        )
+        self.assertEqual(self.post(self.rules_url, {**body, "user_ids": [99999]}).status_code, 400)
         self.assertEqual(
             self.post(self.rules_url, {**body, "policy_ids": [99999]}).status_code, 400
         )
@@ -130,9 +124,7 @@ class SessionRuleTests(GatewayTestCase):
             {"updated": 1},
         )
         self.assertEqual(
-            self.post(
-                self.rules_url, {"user_ids": [self.bob.pk], "policy_ids": []}
-            ).json(),
+            self.post(self.rules_url, {"user_ids": [self.bob.pk], "policy_ids": []}).json(),
             {"updated": 1},
         )
         self.assertEqual(set(self.alice.policies.all()), {self.lock, self.expiry})

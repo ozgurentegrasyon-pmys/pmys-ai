@@ -5,3 +5,13 @@
 .git
 .dockerignore
 Dockerfile
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/*.tmp
+**/*.bak
+**/*.orig
+**/*.swp
+**/*~
+**/.DS_Store
+**/*.py[cod]

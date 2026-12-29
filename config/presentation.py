@@ -8,7 +8,9 @@ class BrowserPresentation:
 
     def __call__(self, request):
         prefix = request.headers.get("X-Forwarded-Prefix")
-        if prefix not in {"/apps/ai", "/api/modules/ai"} or "text/html" not in request.headers.get("Accept", ""):
+        if prefix not in {"/apps/ai", "/api/modules/ai"} or "text/html" not in request.headers.get(
+            "Accept", ""
+        ):
             return self.get_response(request)
         previous = get_script_prefix()
         set_script_prefix(prefix + "/")

@@ -27,9 +27,7 @@ class ClientConfig(AppConfig):
     def check_disk_failure(self, client, smart_data):
         from client.models import ClientLog
 
-        prediction = (
-            predict_disk_failure(self.disk_model, smart_data) if self.disk_model else {}
-        )
+        prediction = predict_disk_failure(self.disk_model, smart_data) if self.disk_model else {}
         if prediction.get("evaluated") and prediction.get("failure_risk"):
             if not ClientLog.objects.filter(
                 client=client,
@@ -61,9 +59,7 @@ class ClientConfig(AppConfig):
                     action="system_stats_raw", timestamp__lt=cutoff
                 ).delete()
                 if deleted_count > 0:
-                    logger.info(
-                        f" Veritabanı Temizliği: {deleted_count} eski ham metrik silindi."
-                    )
+                    logger.info(f" Veritabanı Temizliği: {deleted_count} eski ham metrik silindi.")
                 expired_jobs = expire_stale_package_simulations()
                 if expired_jobs > 0:
                     logger.info(
@@ -75,42 +71,75 @@ class ClientConfig(AppConfig):
             time.sleep(3600)
 
     def handle_app_usage_data(self, uuid, data):
+        from client.ml_utils import analyze_app_cleaner, valid_app_inventory
+        from client.services.app_reports import save_report
         from client.models import Client, ClientLog
 
         client = Client.objects.filter(uuid=uuid).first()
-        if client:
-            app_data = data.get("details")
-            if not isinstance(app_data, list):
-                legacy_app_data = data.get("app_data")
-                app_data = legacy_app_data if isinstance(legacy_app_data, list) else []
-            ClientLog.objects.create(
-                client=client, action="app_usage_data", details=app_data
-            )
-            from client.ml_utils import analyze_app_cleaner
-
-            result = analyze_app_cleaner(app_data)
-            ClientLog.objects.create(
-                client=client, action="APP_CLEANER_REPORT", details=result
-            )
-            logger.info(
-                f" {client.hostname} için App Cleaner raporu üretildi ve kaydedildi."
-            )
+        if not client:
+            return
+        rows = data.get("details")
+        if isinstance(rows, dict):
+            rows = rows.get("app_data")
+        if not isinstance(rows, list):
+            rows = data.get("app_data")
+        if not valid_app_inventory(rows):
+            logger.warning("Eksik uygulama listesi kaydedilmedi.")
+            return
+        source = ClientLog.objects.create(client=client, action="app_usage_data", details=rows)
+        save_report(source, analyze_app_cleaner(rows))
 
     def handle_security_audit(self, uuid, data):
-        from client.models import Client, ClientSecurityAudit
+        from client.models import Client, ClientLog, ClientSecurityAudit
 
         client = Client.objects.filter(uuid=uuid).first()
-        if client:
-            configs = data.get("configs", {})
-            patches = data.get("patches", {})
+        if not client:
+            return
+        configs = data.get("configs")
+        patches = data.get("patches")
+        changes = {}
+        missing = []
+        if data.get("success", True) is not True:
+            missing.append("güvenlik denetimi")
+        else:
+            if isinstance(configs, dict):
+                for key in ("sshd_config", "password_policy"):
+                    if key not in configs:
+                        continue
+                    value = configs[key]
+                    if isinstance(value, str) and not value.startswith("SSH Config okuma hatası:"):
+                        changes[key] = value
+                    else:
+                        missing.append("yapılandırma")
+            else:
+                missing.append("yapılandırma")
+            packages = patches.get("bekleyen_yamalar") if isinstance(patches, dict) else None
+            if (
+                isinstance(packages, list)
+                and not patches.get("hata")
+                and all(isinstance(item, str) and item.strip() for item in packages)
+            ):
+                unique = list(dict.fromkeys(item.strip() for item in packages))
+                count = patches.get("toplam_eksik", len(unique))
+                if type(count) is int and count in (len(packages), len(unique)):
+                    changes["pending_patches"] = unique
+                    changes["total_missing_patches"] = len(unique)
+                else:
+                    missing.append("yama listesi")
+            else:
+                missing.append("yama listesi")
+        if changes:
             ClientSecurityAudit.objects.update_or_create(
+                client=client, defaults={**changes, "last_audit_time": now()}
+            )
+        if missing:
+            fields = " ve ".join(dict.fromkeys(missing))
+            ClientLog.objects.create(
                 client=client,
-                defaults={
-                    "sshd_config": configs.get("sshd_config", ""),
-                    "password_policy": configs.get("password_policy", ""),
-                    "pending_patches": patches.get("bekleyen_yamalar", []),
-                    "total_missing_patches": patches.get("toplam_eksik", 0),
-                    "last_audit_time": now(),
+                action="SYSTEM_WARNING",
+                details={
+                    "alert_type": "security_audit_incomplete",
+                    "reason": f"İstemciden {fields} alınamadı. Varsa önceki kayıt korundu.",
                 },
             )
 
@@ -118,39 +147,38 @@ class ClientConfig(AppConfig):
         from client.models import Client, ClientZombieReport
 
         client = Client.objects.filter(uuid=uuid).first()
-        if client:
-            ClientZombieReport.objects.create(
-                client=client,
-                total_processes=data.get("total", 0),
-                zombie_count=data.get("zombie_count", 0),
-                critical_count=data.get("critical", 0),
-                warning_count=data.get("warning", 0),
-                top_risky_processes=data.get("top_risky", []),
-            )
+        if not client:
+            return
+        total = data.get("total")
+        counts = [data.get(key, 0) for key in ("zombie_count", "critical", "warning")]
+        risky = data.get("top_risky", [])
+        if (
+            type(total) is not int
+            or not 0 <= total <= 2**31 - 1
+            or any(type(count) is not int or not 0 <= count <= total for count in counts)
+            or not isinstance(risky, list)
+            or len(risky) > total
+            or any(not isinstance(item, dict) for item in risky)
+        ):
+            return
+        ClientZombieReport.objects.create(
+            client=client,
+            total_processes=total,
+            zombie_count=counts[0],
+            critical_count=counts[1],
+            warning_count=counts[2],
+            top_risky_processes=risky,
+        )
 
     def check_connections(self):
-        from client.models import Client
-        from client.services.heartbeat import get_offline_timeout_seconds
+        from client.services.heartbeat import expire_inactive_clients
 
         time.sleep(5)
         while True:
             try:
-                offline_seconds = get_offline_timeout_seconds()
-                cutoff = now() - timedelta(seconds=offline_seconds)
-                inactive_clients = Client.objects.filter(
-                    last_seen__lt=cutoff, status="Online"
-                )
-                for client in inactive_clients:
-                    client.status = "Offline"
-                    client.is_active = False
-                    client.save(update_fields=["status", "is_active"])
-                    logger.info(
-                        "İstemci offline işaretlendi",
-                        extra={
-                            "client_uuid": client.uuid,
-                            "offline_after_seconds": offline_seconds,
-                        },
-                    )
+                count = expire_inactive_clients()
+                if count:
+                    logger.info("%d istemci çevrimdışı olarak işaretlendi.", count)
             except Exception as e:
                 logger.info(f" Bağlantı kontrol hatası: {e}")
             time.sleep(30)
@@ -168,6 +196,8 @@ class ClientConfig(AppConfig):
         stats = data.get("stats")
         client = Client.objects.filter(uuid=uuid).first()
         if action in ["system_stats", "heartbeat"]:
+            if client and client.pmys_device_id:
+                return
             from client.services.heartbeat import process_heartbeat
 
             client, _ = process_heartbeat(data)
@@ -200,14 +230,10 @@ class ClientConfig(AppConfig):
                 metric_details["model_source"] = model_source
                 metric_details["ml_evaluated"] = evaluated
                 metric_details["ml_anomaly"] = is_anomaly if evaluated else None
-                metric_details["baseline_samples"] = personal_state.get(
-                    "sample_count", 0
-                )
+                metric_details["baseline_samples"] = personal_state.get("sample_count", 0)
                 metric_details["baseline_days"] = personal_state.get("history_days", 0)
                 metric_details["learning_reason"] = (
-                    None
-                    if personal_state.get("ready")
-                    else personal_state.get("reason")
+                    None if personal_state.get("ready") else personal_state.get("reason")
                 )
                 if evaluated and "anomaly_score" in result:
                     metric_details["anomaly_score"] = result["anomaly_score"]
@@ -241,9 +267,7 @@ class ClientConfig(AppConfig):
                                 "model_source": model_source,
                                 "anomaly_score": result.get("anomaly_score"),
                                 "threshold": result.get("threshold"),
-                                "baseline_samples": personal_state.get(
-                                    "sample_count", 0
-                                ),
+                                "baseline_samples": personal_state.get("sample_count", 0),
                                 "baseline_days": personal_state.get("history_days", 0),
                             },
                         )
@@ -257,9 +281,7 @@ class ClientConfig(AppConfig):
             if client and isinstance(stats, dict):
                 current_time = now()
                 previous_log = (
-                    ClientLog.objects.filter(
-                        client=client, action="crash_metric_window"
-                    )
+                    ClientLog.objects.filter(client=client, action="crash_metric_window")
                     .order_by("-timestamp")
                     .first()
                 )
@@ -269,9 +291,7 @@ class ClientConfig(AppConfig):
                     "error": "warmup_previous_window_missing",
                 }
                 if self.crash_model and previous_stats:
-                    ml_result = predict_system_crash(
-                        self.crash_model, stats, previous_stats
-                    )
+                    ml_result = predict_system_crash(self.crash_model, stats, previous_stats)
                 stored_stats = dict(stats)
                 stored_stats["ml_evaluated"] = bool(ml_result.get("evaluated", False))
                 stored_stats["crash_probability"] = ml_result.get("crash_probability")
@@ -303,17 +323,13 @@ class ClientConfig(AppConfig):
                     if temp_max is not None:
                         try:
                             if float(temp_max) >= 85:
-                                risk_reasons.append(
-                                    f"CPU sıcaklığı {round(float(temp_max), 1)}°C"
-                                )
+                                risk_reasons.append(f"CPU sıcaklığı {round(float(temp_max), 1)}°C")
                         except (TypeError, ValueError):
                             pass
                     if io_wait_max is not None:
                         try:
                             if float(io_wait_max) >= 40:
-                                risk_reasons.append(
-                                    f"I/O wait %{round(float(io_wait_max), 1)}"
-                                )
+                                risk_reasons.append(f"I/O wait %{round(float(io_wait_max), 1)}")
                         except (TypeError, ValueError):
                             pass
                     ram_delta = feature_values.get("ram_delta")
@@ -325,9 +341,7 @@ class ClientConfig(AppConfig):
                             and (not np.isnan(ram_delta))
                             and (ram_delta >= 10)
                         ):
-                            risk_reasons.append(
-                                f"RAM kısa sürede +%{round(ram_delta, 1)} arttı"
-                            )
+                            risk_reasons.append(f"RAM kısa sürede +%{round(ram_delta, 1)} arttı")
                     except Exception:
                         pass
                     try:
@@ -336,9 +350,7 @@ class ClientConfig(AppConfig):
                             and (not np.isnan(swap_delta))
                             and (swap_delta >= 10)
                         ):
-                            risk_reasons.append(
-                                f"Swap kısa sürede +%{round(swap_delta, 1)} arttı"
-                            )
+                            risk_reasons.append(f"Swap kısa sürede +%{round(swap_delta, 1)} arttı")
                     except Exception:
                         pass
                     try:
@@ -353,9 +365,7 @@ class ClientConfig(AppConfig):
                     except Exception:
                         pass
                     supporting_signal = bool(risk_reasons)
-                    should_alert = (
-                        crash_risk and probability >= threshold and supporting_signal
-                    )
+                    should_alert = crash_risk and probability >= threshold and supporting_signal
                     if should_alert:
                         duplicate_exists = ClientLog.objects.filter(
                             client=client,
@@ -397,35 +407,32 @@ class ClientConfig(AppConfig):
                             )
         elif action == "user_activity":
             from client.ml_utils import detect_personal_user_behavior_anomaly
-            from client.adaptive_behavior import (
-                get_user_behavior_model,
-                normalize_behavior_username,
-            )
+            from client.adaptive_behavior import activity_sample, get_user_behavior_model
 
             activity = data.get("details", {})
             if client and isinstance(activity, dict):
-                username = normalize_behavior_username(activity.get("username"))
-                sensor_available = bool(activity.get("sensor_available", True))
-                activity_score = activity.get("activity_score")
-                valid_activity = False
-                if sensor_available and activity_score is not None:
-                    try:
-                        activity_score = float(activity_score)
-                        valid_activity = 0.0 <= activity_score <= 100.0
-                    except (TypeError, ValueError):
-                        valid_activity = False
+                sample = activity_sample(activity)
+                valid_activity = sample is not None
+                username = activity.get("username")
+                if not isinstance(username, str) or not 0 < len(username.strip()) <= 150:
+                    username = "unknown"
+                username = username.strip()
+                sensor_available = activity.get("sensor_available", True) is True
+                activity_score = sample[1] if valid_activity else None
                 current_local_time = localtime(now())
                 hour = current_local_time.hour + current_local_time.minute / 60.0
                 weekday = current_local_time.weekday()
                 enriched_activity = dict(activity)
                 enriched_activity["username"] = username
                 enriched_activity["sensor_available"] = sensor_available
-                enriched_activity["activity_score"] = (
-                    activity_score if valid_activity else None
-                )
+                enriched_activity["activity_score"] = activity_score if valid_activity else None
                 enriched_activity["hour"] = round(hour, 4)
                 enriched_activity["weekday"] = weekday
-                behavior_state = get_user_behavior_model(client, username)
+                behavior_state = (
+                    get_user_behavior_model(client, username)
+                    if valid_activity
+                    else {"ready": False, "reason": "no_valid_sample", "source": "unavailable"}
+                )
                 model_source = behavior_state.get("source", "learning")
                 evaluated = False
                 is_anomaly = False
@@ -448,16 +455,10 @@ class ClientConfig(AppConfig):
                 enriched_activity["model_source"] = model_source
                 enriched_activity["ml_evaluated"] = evaluated
                 enriched_activity["ml_anomaly"] = is_anomaly if evaluated else None
-                enriched_activity["baseline_samples"] = behavior_state.get(
-                    "sample_count", 0
-                )
-                enriched_activity["baseline_days"] = behavior_state.get(
-                    "history_days", 0
-                )
+                enriched_activity["baseline_samples"] = behavior_state.get("sample_count", 0)
+                enriched_activity["baseline_days"] = behavior_state.get("history_days", 0)
                 enriched_activity["learning_reason"] = (
-                    None
-                    if behavior_state.get("ready")
-                    else behavior_state.get("reason")
+                    None if behavior_state.get("ready") else behavior_state.get("reason")
                 )
                 if evaluated:
                     enriched_activity["cluster"] = result.get("cluster")
@@ -492,9 +493,7 @@ class ClientConfig(AppConfig):
                                 "distance": result.get("distance"),
                                 "threshold": result.get("threshold"),
                                 "model_source": model_source,
-                                "baseline_samples": behavior_state.get(
-                                    "sample_count", 0
-                                ),
+                                "baseline_samples": behavior_state.get("sample_count", 0),
                                 "baseline_days": behavior_state.get("history_days", 0),
                                 "risk_score": 7,
                             },
@@ -518,32 +517,20 @@ class ClientConfig(AppConfig):
                     upload_ratio = float(stats.get("upload_download_ratio", 0) or 0)
                     small_out_ratio = float(stats.get("small_out_packet_ratio", 0) or 0)
                     small_packet_tunnel_signal = (
-                        out_rate >= 20
-                        and small_out_ratio >= 0.75
-                        and (upload_ratio >= 2.0)
+                        out_rate >= 20 and small_out_ratio >= 0.75 and (upload_ratio >= 2.0)
                     )
-                    bulk_exfil_signal = (
-                        upload >= 256 and upload_ratio >= 5.0 and (out_rate >= 20)
-                    )
-                    strong_suspicious_signal = (
-                        small_packet_tunnel_signal or bulk_exfil_signal
-                    )
+                    bulk_exfil_signal = upload >= 256 and upload_ratio >= 5.0 and (out_rate >= 20)
+                    strong_suspicious_signal = small_packet_tunnel_signal or bulk_exfil_signal
                     should_alert = (
-                        traffic_type == 3
-                        and confidence >= 0.75
-                        and strong_suspicious_signal
+                        traffic_type == 3 and confidence >= 0.75 and strong_suspicious_signal
                     )
                     if should_alert:
                         process_name = stats.get("process_name")
-                        process_available = bool(
-                            stats.get("process_attribution_available", False)
-                        )
+                        process_available = bool(stats.get("process_attribution_available", False))
                         pid = stats.get("pid")
                         remote_ip = stats.get("remote_ip")
                         if process_available:
-                            process_text = (
-                                f"'{process_name}' (PID: {pid}) ile ilişkili "
-                            )
+                            process_text = f"'{process_name}' (PID: {pid}) ile ilişkili "
                         else:
                             process_text = "Prosese güvenilir şekilde atıf yapılamayan "
                         duplicate_exists = ClientLog.objects.filter(
@@ -601,9 +588,7 @@ class ClientConfig(AppConfig):
             stats = data.get("details", {})
             if client and isinstance(stats, dict):
                 current_time = now()
-                result = get_disk_forecast(
-                    client, stats, current_timestamp=current_time
-                )
+                result = get_disk_forecast(client, stats, current_timestamp=current_time)
                 enriched_stats = dict(stats)
                 enriched_stats["forecast_ready"] = bool(result.get("ready", False))
                 enriched_stats["forecast_source"] = result.get("source")
@@ -674,9 +659,7 @@ class ClientConfig(AppConfig):
                         client, smart_data, current_time=current_time
                     )
                     if feature_state.get("ready") and self.disk_model:
-                        ml_result = predict_disk_failure(
-                            self.disk_model, feature_state["features"]
-                        )
+                        ml_result = predict_disk_failure(self.disk_model, feature_state["features"])
                 snapshot = dict(smart_data)
                 snapshot["feature_ready"] = bool(feature_state.get("ready", False))
                 snapshot["history_days"] = feature_state.get("history_days", 0)
@@ -686,9 +669,7 @@ class ClientConfig(AppConfig):
                 ClientLog.objects.create(
                     client=client, action="disk_smart_snapshot_raw", details=snapshot
                 )
-                ml_failure = ml_result.get("evaluated") and ml_result.get(
-                    "failure_risk"
-                )
+                ml_failure = ml_result.get("evaluated") and ml_result.get("failure_risk")
                 should_alert = hard_smart_failure or ml_failure
                 if should_alert:
                     device = smart_data.get("device", "unknown")
@@ -718,9 +699,7 @@ class ClientConfig(AppConfig):
                                 "device": device,
                                 "prediction_source": source,
                                 "failure_probability": probability,
-                                "smart_status_passed": smart_data.get(
-                                    "smart_status_passed"
-                                ),
+                                "smart_status_passed": smart_data.get("smart_status_passed"),
                                 "smart_5": smart_data.get("smart_5"),
                                 "smart_197": smart_data.get("smart_197"),
                                 "smart_198": smart_data.get("smart_198"),
@@ -806,27 +785,19 @@ class ClientConfig(AppConfig):
                 min_high_entropy_ratio = max(
                     0.0,
                     min(
-                        float(
-                            os.environ.get(
-                                "RANSOMWARE_HEURISTIC_HIGH_ENTROPY_RATIO", "0.80"
-                            )
-                        ),
+                        float(os.environ.get("RANSOMWARE_HEURISTIC_HIGH_ENTROPY_RATIO", "0.80")),
                         1.0,
                     ),
                 )
                 min_entropy = max(
                     0.0,
                     min(
-                        float(
-                            os.environ.get("RANSOMWARE_HEURISTIC_MIN_ENTROPY", "7.2")
-                        ),
+                        float(os.environ.get("RANSOMWARE_HEURISTIC_MIN_ENTROPY", "7.2")),
                         8.0,
                     ),
                 )
                 try:
-                    changed_files = int(
-                        enriched_stats.get("changed_files_count", 0) or 0
-                    )
+                    changed_files = int(enriched_stats.get("changed_files_count", 0) or 0)
                 except (TypeError, ValueError):
                     changed_files = 0
                 try:
@@ -834,9 +805,7 @@ class ClientConfig(AppConfig):
                 except (TypeError, ValueError):
                     entropy_mean = 0.0
                 try:
-                    high_entropy_ratio = float(
-                        enriched_stats.get("high_entropy_ratio", 0) or 0
-                    )
+                    high_entropy_ratio = float(enriched_stats.get("high_entropy_ratio", 0) or 0)
                 except (TypeError, ValueError):
                     high_entropy_ratio = 0.0
                 strong_heuristic = (
@@ -845,9 +814,7 @@ class ClientConfig(AppConfig):
                     and (high_entropy_ratio >= min_high_entropy_ratio)
                     and (entropy_mean >= min_entropy)
                 )
-                ml_behavioral_evidence = has_ransomware_behavioral_evidence(
-                    enriched_stats
-                )
+                ml_behavioral_evidence = has_ransomware_behavioral_evidence(enriched_stats)
                 ransomware_state = get_client_ransomware_model(client)
                 model_source = ransomware_state.get("source", "learning")
                 evaluated = False
@@ -871,22 +838,15 @@ class ClientConfig(AppConfig):
                 enriched_stats["model_source"] = model_source
                 enriched_stats["ml_evaluated"] = evaluated
                 enriched_stats["ml_anomaly"] = is_ml_anomaly if evaluated else None
-                enriched_stats["baseline_samples"] = ransomware_state.get(
-                    "sample_count", 0
-                )
-                enriched_stats["baseline_days"] = ransomware_state.get(
-                    "history_days", 0
-                )
+                enriched_stats["baseline_samples"] = ransomware_state.get("sample_count", 0)
+                enriched_stats["baseline_days"] = ransomware_state.get("history_days", 0)
                 enriched_stats["learning_reason"] = (
-                    None
-                    if ransomware_state.get("ready")
-                    else ransomware_state.get("reason")
+                    None if ransomware_state.get("ready") else ransomware_state.get("reason")
                 )
                 enriched_stats["strong_entropy_heuristic"] = bool(strong_heuristic)
                 enriched_stats["ml_behavioral_evidence"] = bool(ml_behavioral_evidence)
                 enriched_stats["training_eligible"] = not (
-                    strong_heuristic
-                    or (evaluated and is_ml_anomaly and ml_behavioral_evidence)
+                    strong_heuristic or (evaluated and is_ml_anomaly and ml_behavioral_evidence)
                 )
                 enriched_stats["test_data"] = bool(stats.get("test_data", False))
                 if evaluated:
@@ -913,13 +873,9 @@ class ClientConfig(AppConfig):
                                 "yüksek hacimli ve yüksek entropili dosya değişiklikleri"
                             )
                         if evaluated and is_ml_anomaly and ml_behavioral_evidence:
-                            signals.append(
-                                "kişisel disk/dosya davranış profilinden sapma"
-                            )
+                            signals.append("kişisel disk/dosya davranış profilinden sapma")
                         try:
-                            write_speed = round(
-                                float(enriched_stats.get("write_speed_mb_s", 0)), 2
-                            )
+                            write_speed = round(float(enriched_stats.get("write_speed_mb_s", 0)), 2)
                         except (TypeError, ValueError):
                             write_speed = 0.0
                         detay = f"Ransomware davranışı açısından incelenmesi gereken disk/dosya aktivitesi tespit edildi. Sinyaller: {', '.join(signals)}. Yazma hızı: {write_speed} MB/s, değişen dosya: {changed_files}, ortalama entropi: {round(entropy_mean, 3)}, yüksek entropi oranı: %{round(high_entropy_ratio * 100, 1)}."
@@ -939,35 +895,21 @@ class ClientConfig(AppConfig):
                                 "strong_heuristic": bool(strong_heuristic),
                                 "ml_evaluated": evaluated,
                                 "ml_anomaly": is_ml_anomaly if evaluated else None,
-                                "write_speed_mb_s": enriched_stats.get(
-                                    "write_speed_mb_s"
-                                ),
-                                "read_speed_mb_s": enriched_stats.get(
-                                    "read_speed_mb_s"
-                                ),
+                                "write_speed_mb_s": enriched_stats.get("write_speed_mb_s"),
+                                "read_speed_mb_s": enriched_stats.get("read_speed_mb_s"),
                                 "write_ops_s": enriched_stats.get("write_ops_s"),
                                 "changed_files_count": changed_files,
-                                "file_events_count": enriched_stats.get(
-                                    "file_events_count"
-                                ),
-                                "sampled_files_count": enriched_stats.get(
-                                    "sampled_files_count"
-                                ),
+                                "file_events_count": enriched_stats.get("file_events_count"),
+                                "sampled_files_count": enriched_stats.get("sampled_files_count"),
                                 "entropy_mean": entropy_mean,
                                 "entropy_max": enriched_stats.get("entropy_max"),
                                 "high_entropy_ratio": high_entropy_ratio,
                                 "anomaly_score": (
-                                    ml_result.get("anomaly_score")
-                                    if evaluated
-                                    else None
+                                    ml_result.get("anomaly_score") if evaluated else None
                                 ),
                                 "model_source": model_source,
-                                "baseline_samples": ransomware_state.get(
-                                    "sample_count", 0
-                                ),
-                                "baseline_days": ransomware_state.get(
-                                    "history_days", 0
-                                ),
+                                "baseline_samples": ransomware_state.get("sample_count", 0),
+                                "baseline_days": ransomware_state.get("history_days", 0),
                                 "action_taken": False,
                                 "risk_score": risk_score,
                             },
@@ -988,9 +930,7 @@ class ClientConfig(AppConfig):
                     bool(result.get("is_rootkit")) if result.get("evaluated") else None
                 )
                 module_event["rootkit_probability"] = result.get("rootkit_probability")
-                module_event["suspicious_evidence_count"] = result.get(
-                    "suspicious_evidence_count"
-                )
+                module_event["suspicious_evidence_count"] = result.get("suspicious_evidence_count")
                 ClientLog.objects.create(
                     client=client, action="kernel_module_event", details=module_event
                 )
@@ -1075,13 +1015,9 @@ class ClientConfig(AppConfig):
                 elif not self.hardware_model:
                     logger.info(" HARDWARE UTILIZATION: Model yüklenmemiş.")
                 else:
-                    ml_result = analyze_hardware_utilization(
-                        self.hardware_model, feature_state
-                    )
+                    ml_result = analyze_hardware_utilization(self.hardware_model, feature_state)
                     if not ml_result.get("evaluated"):
-                        logger.info(
-                            f" HARDWARE UTILIZATION ML: {ml_result.get('error')}"
-                        )
+                        logger.info(f" HARDWARE UTILIZATION ML: {ml_result.get('error')}")
                     else:
                         model_status = ml_result.get("status")
                         avg_cpu = float(feature_state["avg_cpu"])
@@ -1120,9 +1056,7 @@ class ClientConfig(AppConfig):
                                         "active_hours": active_hours,
                                         "history_days": history_days,
                                         "cluster_id": ml_result.get("cluster_id"),
-                                        "cluster_distance": ml_result.get(
-                                            "cluster_distance"
-                                        ),
+                                        "cluster_distance": ml_result.get("cluster_distance"),
                                         "model_version": ml_result.get("model_version"),
                                         "action_taken": False,
                                     },
@@ -1131,9 +1065,7 @@ class ClientConfig(AppConfig):
                                     f" GREEN IT UYARISI: {client.hostname} | CPU={avg_cpu} | active_hours={active_hours}"
                                 )
                         overload_guardrail = model_status == "overload" and (
-                            avg_cpu > 70
-                            and cpu_p95 > 85
-                            or (avg_ram > 85 and ram_p95 > 92)
+                            avg_cpu > 70 and cpu_p95 > 85 or (avg_ram > 85 and ram_p95 > 92)
                         )
                         if overload_guardrail:
                             duplicate_exists = ClientLog.objects.filter(
@@ -1158,9 +1090,7 @@ class ClientConfig(AppConfig):
                                         "active_hours": active_hours,
                                         "history_days": history_days,
                                         "cluster_id": ml_result.get("cluster_id"),
-                                        "cluster_distance": ml_result.get(
-                                            "cluster_distance"
-                                        ),
+                                        "cluster_distance": ml_result.get("cluster_distance"),
                                         "model_version": ml_result.get("model_version"),
                                         "action_taken": False,
                                     },
@@ -1180,9 +1110,7 @@ class ClientConfig(AppConfig):
             )
             SSH_BRUTE_FORCE_FAILURE_RATIO = max(
                 0.0,
-                min(
-                    float(os.environ.get("SSH_BRUTE_FORCE_FAILURE_RATIO", "0.80")), 1.0
-                ),
+                min(float(os.environ.get("SSH_BRUTE_FORCE_FAILURE_RATIO", "0.80")), 1.0),
             )
             for conn in attempts:
                 if not isinstance(conn, dict):
@@ -1218,9 +1146,7 @@ class ClientConfig(AppConfig):
                 except (TypeError, ValueError):
                     current_success = 0
                 attempt_count_5m = previous_attempt_count + 1
-                failed_count_5m = previous_failed_count + (
-                    1 if current_success == 0 else 0
-                )
+                failed_count_5m = previous_failed_count + (1 if current_success == 0 else 0)
                 failure_ratio_5m = (
                     failed_count_5m / attempt_count_5m if attempt_count_5m > 0 else 0.0
                 )
@@ -1265,9 +1191,7 @@ class ClientConfig(AppConfig):
                 is_ml_anomaly = False
                 ml_result = {}
                 if ssh_state.get("ready"):
-                    ml_result = detect_personal_ssh_anomaly(
-                        ssh_state["model"], enriched_conn
-                    )
+                    ml_result = detect_personal_ssh_anomaly(ssh_state["model"], enriched_conn)
                     evaluated = "error" not in ml_result
                     if evaluated:
                         is_ml_anomaly = bool(ml_result.get("ml_anomaly", False))
@@ -1331,12 +1255,8 @@ class ClientConfig(AppConfig):
                         timestamp__gte=current_time - timedelta(minutes=15),
                     ).exists()
                     if not duplicate_ml_alert:
-                        network_type = (
-                            "İç Ağ" if enriched_conn.get("is_internal") else "Dış Ağ"
-                        )
-                        success_text = (
-                            "Başarılı" if current_success == 1 else "Başarısız"
-                        )
+                        network_type = "İç Ağ" if enriched_conn.get("is_internal") else "Dış Ağ"
+                        success_text = "Başarılı" if current_success == 1 else "Başarısız"
                         detay_mesaji = f"SSH bağlantısı istemcinin öğrenilmiş uzak erişim davranışından saptı. Kullanıcı: {username}, IP: {ip_address}, Ağ: {network_type}, Sonuç: {success_text}, Anomali skoru: {ml_result.get('anomaly_score')}."
                         ClientLog.objects.create(
                             client=client,
@@ -1349,9 +1269,7 @@ class ClientConfig(AppConfig):
                                 "subnet": subnet,
                                 "is_internal": enriched_conn.get("is_internal"),
                                 "is_success": current_success,
-                                "is_invalid_user": enriched_conn.get(
-                                    "is_invalid_user", 0
-                                ),
+                                "is_invalid_user": enriched_conn.get("is_invalid_user", 0),
                                 "auth_method": enriched_conn.get("auth_method"),
                                 "attempt_count_5m": attempt_count_5m,
                                 "failed_count_5m": failed_count_5m,
@@ -1406,18 +1324,14 @@ class ClientConfig(AppConfig):
                 enriched_transfer["username"] = username
                 enriched_transfer["transfer_mb"] = transfer_mb
                 enriched_transfer["transfer_count_5m"] = transfer_count_5m
-                enriched_transfer["total_transfer_mb_5m"] = round(
-                    total_transfer_mb_5m, 3
-                )
+                enriched_transfer["total_transfer_mb_5m"] = round(total_transfer_mb_5m, 3)
                 personal_state = get_user_dlp_model(client, username)
                 model_source = personal_state.get("source", "learning")
                 evaluated = False
                 is_anomaly = False
                 result = {}
                 if personal_state.get("ready"):
-                    result = detect_personal_dlp_anomaly(
-                        personal_state["model"], enriched_transfer
-                    )
+                    result = detect_personal_dlp_anomaly(personal_state["model"], enriched_transfer)
                     evaluated = True
                     is_anomaly = bool(result.get("ml_anomaly", False))
                 else:
@@ -1428,14 +1342,10 @@ class ClientConfig(AppConfig):
                 stored_details["model_source"] = model_source
                 stored_details["ml_evaluated"] = evaluated
                 stored_details["ml_anomaly"] = is_anomaly if evaluated else None
-                stored_details["baseline_samples"] = personal_state.get(
-                    "sample_count", 0
-                )
+                stored_details["baseline_samples"] = personal_state.get("sample_count", 0)
                 stored_details["baseline_days"] = personal_state.get("history_days", 0)
                 stored_details["learning_reason"] = (
-                    None
-                    if personal_state.get("ready")
-                    else personal_state.get("reason")
+                    None if personal_state.get("ready") else personal_state.get("reason")
                 )
                 stored_details["baseline_eligible"] = True
                 if evaluated and "lof_score" in result:
@@ -1474,9 +1384,7 @@ class ClientConfig(AppConfig):
                                 "transfer_count_5m": transfer_count_5m,
                                 "model_source": model_source,
                                 "lof_score": result.get("lof_score"),
-                                "baseline_samples": personal_state.get(
-                                    "sample_count", 0
-                                ),
+                                "baseline_samples": personal_state.get("sample_count", 0),
                                 "baseline_days": personal_state.get("history_days", 0),
                                 "action_taken": False,
                                 "risk_score": 8,
@@ -1563,9 +1471,7 @@ class ClientConfig(AppConfig):
                         continue
                     subnet = conn.get("subnet")
                     destination_key = (dst_ip, dst_port, protocol)
-                    destination_count_10m = (
-                        previous_destination_counts.get(destination_key, 0) + 1
-                    )
+                    destination_count_10m = previous_destination_counts.get(destination_key, 0) + 1
                     if destination_key not in destination_seen_cache:
                         destination_seen = ClientLog.objects.filter(
                             client=client,
@@ -1606,9 +1512,7 @@ class ClientConfig(AppConfig):
                     is_ml_anomaly = False
                     ml_result = {}
                     if c2_state.get("ready"):
-                        ml_result = detect_personal_c2_anomaly(
-                            c2_state["model"], enriched_conn
-                        )
+                        ml_result = detect_personal_c2_anomaly(c2_state["model"], enriched_conn)
                         evaluated = "error" not in ml_result
                         if evaluated:
                             is_ml_anomaly = bool(ml_result.get("ml_anomaly", False))
@@ -1620,9 +1524,7 @@ class ClientConfig(AppConfig):
                     enriched_conn["learning_reason"] = (
                         None if c2_state.get("ready") else c2_state.get("reason")
                     )
-                    enriched_conn["baseline_eligible"] = bool(
-                        conn.get("baseline_eligible", True)
-                    )
+                    enriched_conn["baseline_eligible"] = bool(conn.get("baseline_eligible", True))
                     enriched_conn["test_data"] = bool(conn.get("test_data", False))
                     if evaluated:
                         enriched_conn["mse_score"] = ml_result.get("mse_score")
@@ -1664,9 +1566,7 @@ class ClientConfig(AppConfig):
                             "unique_dst_ports_10m": unique_dst_ports_10m,
                             "is_new_destination": bool(is_new_destination),
                             "is_new_subnet": bool(is_new_subnet),
-                            "persistence_ratio_60s": enriched_conn.get(
-                                "persistence_ratio_60s"
-                            ),
+                            "persistence_ratio_60s": enriched_conn.get("persistence_ratio_60s"),
                             "mean_gap_seconds": enriched_conn.get("mean_gap_seconds"),
                             "gap_std_seconds": enriched_conn.get("gap_std_seconds"),
                             "mse_score": ml_result.get("mse_score"),
@@ -1699,15 +1599,9 @@ class ClientConfig(AppConfig):
                     if self.markov_model:
                         ml_result = analyze_markov_sequence(self.markov_model, sequence)
                     observation_log = dict(srv)
-                    observation_log["ml_evaluated"] = bool(
-                        ml_result.get("evaluated", False)
-                    )
-                    observation_log["model_loop"] = bool(
-                        ml_result.get("model_loop", False)
-                    )
-                    observation_log["loop_probability"] = ml_result.get(
-                        "loop_probability"
-                    )
+                    observation_log["ml_evaluated"] = bool(ml_result.get("evaluated", False))
+                    observation_log["model_loop"] = bool(ml_result.get("model_loop", False))
+                    observation_log["loop_probability"] = ml_result.get("loop_probability")
                     ClientLog.objects.create(
                         client=client,
                         action="service_loop_observation",
@@ -1724,9 +1618,7 @@ class ClientConfig(AppConfig):
                         restart_events >= 3 and failed_events >= 2 or restart_delta >= 3
                     )
                     strong_restart_loop = restart_events >= 5 and failed_events >= 3
-                    should_alert = (
-                        model_loop and supporting_signal or strong_restart_loop
-                    )
+                    should_alert = model_loop and supporting_signal or strong_restart_loop
                     if not should_alert:
                         continue
                     duplicate_exists = ClientLog.objects.filter(
@@ -1821,9 +1713,7 @@ class ClientConfig(AppConfig):
                     ml_result = {}
                     if state.get("ready"):
                         ready_model_count += 1
-                        ml_result = detect_personal_process_anomaly(
-                            state["model"], process
-                        )
+                        ml_result = detect_personal_process_anomaly(state["model"], process)
                         evaluated = "error" not in ml_result
                         if evaluated:
                             is_ml_anomaly = bool(ml_result.get("ml_anomaly", False))
@@ -1838,24 +1728,16 @@ class ClientConfig(AppConfig):
                         None if state.get("ready") else state.get("reason")
                     )
                     process_result["baseline_days"] = state.get("history_days", 0)
-                    process_result["baseline_snapshots"] = state.get(
-                        "snapshot_count", 0
-                    )
-                    process_result["baseline_observations"] = state.get(
-                        "observation_count", 0
-                    )
-                    process_result["process_samples"] = state.get(
-                        "process_sample_count", 0
-                    )
+                    process_result["baseline_snapshots"] = state.get("snapshot_count", 0)
+                    process_result["baseline_observations"] = state.get("observation_count", 0)
+                    process_result["process_samples"] = state.get("process_sample_count", 0)
                     if evaluated and "anomaly_score" in ml_result:
                         process_result["anomaly_score"] = ml_result["anomaly_score"]
                     risk_score = 0
                     risk_reason = []
                     if is_zombie:
                         risk_score = 100
-                        risk_reason.append(
-                            "İşletim sistemi prosesi zombie durumunda raporladı."
-                        )
+                        risk_reason.append("İşletim sistemi prosesi zombie durumunda raporladı.")
                     elif evaluated and is_ml_anomaly:
                         anomaly_score = ml_result.get("anomaly_score")
                         try:
@@ -1864,18 +1746,14 @@ class ClientConfig(AppConfig):
                         except (TypeError, ValueError):
                             severity = 0.0
                         risk_score = int(min(95, 70 + severity))
-                        risk_reason.append(
-                            "Proses kendi geçmiş davranış profilinden saptı."
-                        )
+                        risk_reason.append("Proses kendi geçmiş davranış profilinden saptı.")
                     elif evaluated:
                         risk_score = 0
                     else:
                         risk_score = 0
                     process_result["risk_score"] = risk_score
                     process_result["kill_score"] = risk_score
-                    process_result["risk_reason"] = (
-                        " ".join(risk_reason) if risk_reason else None
-                    )
+                    process_result["risk_reason"] = " ".join(risk_reason) if risk_reason else None
                     analyzed_processes.append(process_result)
                 raw_snapshot = {
                     "processes": processes,
@@ -1888,27 +1766,15 @@ class ClientConfig(AppConfig):
                     client=client, action="process_snapshot_raw", details=raw_snapshot
                 )
                 risky_processes = [
-                    process
-                    for process in analyzed_processes
-                    if process.get("risk_score", 0) >= 40
+                    process for process in analyzed_processes if process.get("risk_score", 0) >= 40
                 ]
-                risky_processes.sort(
-                    key=lambda item: item.get("risk_score", 0), reverse=True
-                )
+                risky_processes.sort(key=lambda item: item.get("risk_score", 0), reverse=True)
                 top_risky = risky_processes[:20]
                 critical_count = sum(
-                    (
-                        1
-                        for process in analyzed_processes
-                        if process.get("risk_score", 0) >= 70
-                    )
+                    (1 for process in analyzed_processes if process.get("risk_score", 0) >= 70)
                 )
                 warning_count = sum(
-                    (
-                        1
-                        for process in analyzed_processes
-                        if 40 <= process.get("risk_score", 0) < 70
-                    )
+                    (1 for process in analyzed_processes if 40 <= process.get("risk_score", 0) < 70)
                 )
                 ClientZombieReport.objects.create(
                     client=client,

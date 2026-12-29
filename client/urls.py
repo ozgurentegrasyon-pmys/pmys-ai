@@ -52,9 +52,7 @@ urlpatterns = [
         package_simulation_status,
         name="ai_simulate_package_status",
     ),
-    path(
-        "ai/maintenance_planner/", ai_maintenance_planner, name="ai_maintenance_planner"
-    ),
+    path("ai/maintenance_planner/", ai_maintenance_planner, name="ai_maintenance_planner"),
     path("ai/audits/", get_security_audits, name="get_security_audits"),
     path("ai/analyze_behavior/", analyze_behavior_view, name="ai_analyze_behavior"),
 ]

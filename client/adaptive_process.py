@@ -1,6 +1,7 @@
 import os
 import threading
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
+from time import monotonic
 from datetime import timedelta
 from django.utils.timezone import now
 from client.models import ClientLog
@@ -13,6 +14,9 @@ PROCESS_MIN_OBSERVATIONS = max(1, int(os.environ.get("PROCESS_MIN_OBSERVATIONS",
 PROCESS_MIN_PROCESS_SAMPLES = max(20, int(os.environ.get("PROCESS_MIN_PROCESS_SAMPLES", "50")))
 PROCESS_RETRAIN_HOURS = max(1, int(os.environ.get("PROCESS_RETRAIN_HOURS", "24")))
 PROCESS_RETENTION_HOURS = 24
+LEARNING_CACHE_SECONDS = 180
+LEARNING_CACHE_LIMIT = 4096
+_learning_cache = OrderedDict()
 _model_cache = {}
 _cleanup_cache = {}
 _cache_lock = threading.Lock()
@@ -42,6 +46,7 @@ def _set_cached_model(
 ):
     key = _cache_key(client, process_name)
     with _cache_lock:
+        _learning_cache.pop(key, None)
         _model_cache[key] = {
             "model_bundle": model_bundle,
             "trained_at": now(),
@@ -111,28 +116,21 @@ def _load_client_process_history(client, requested_process_names):
         if name
     }
     cutoff = now() - timedelta(days=PROCESS_BASELINE_DAYS)
-    logs = list(
+    logs = (
         ClientLog.objects.filter(
             client=client, action="process_snapshot_raw", timestamp__gte=cutoff
         )
         .order_by("timestamp")
-        .values("timestamp", "details")
+        .values_list("timestamp", "details")
+        .iterator(chunk_size=32)
     )
-    if not logs:
-        return {
-            "logs_exist": False,
-            "history_days": 0.0,
-            "snapshot_count": 0,
-            "observation_count": 0,
-            "rows_by_name": {},
-        }
-    first_timestamp = logs[0]["timestamp"]
-    history_days = (now() - first_timestamp).total_seconds() / 86400.0
+    first_timestamp = None
     snapshot_count = 0
     observation_count = 0
     rows_by_name = defaultdict(list)
-    for log in logs:
-        details = log.get("details")
+    for timestamp, details in logs:
+        if first_timestamp is None:
+            first_timestamp = timestamp
         if not isinstance(details, dict):
             continue
         if details.get("test_data") is True:
@@ -158,8 +156,10 @@ def _load_client_process_history(client, requested_process_names):
                 continue
             rows_by_name[process_name].append(process)
     return {
-        "logs_exist": True,
-        "history_days": history_days,
+        "logs_exist": first_timestamp is not None,
+        "history_days": (now() - first_timestamp).total_seconds() / 86400.0
+        if first_timestamp
+        else 0.0,
         "snapshot_count": snapshot_count,
         "observation_count": observation_count,
         "rows_by_name": dict(rows_by_name),
@@ -197,9 +197,33 @@ def get_client_process_model_states(client, process_names):
                 model=bundle,
             )
         else:
+            key = _cache_key(client, process_name)
+            with _cache_lock:
+                pending = _learning_cache.get(key)
+                if pending and pending[0] > monotonic():
+                    states[process_name] = pending[1].copy()
+                    continue
+                _learning_cache.pop(key, None)
             missing_names.append(process_name)
     if not missing_names:
         return states
+    updates = _train_process_states(client, missing_names)
+    expires = monotonic() + LEARNING_CACHE_SECONDS
+    with _cache_lock:
+        for name, state in updates.items():
+            if state["ready"] or state["reason"] == "training_failed":
+                continue
+            key = _cache_key(client, name)
+            _learning_cache[key] = (expires, state.copy())
+            _learning_cache.move_to_end(key)
+        while len(_learning_cache) > LEARNING_CACHE_LIMIT:
+            _learning_cache.popitem(last=False)
+    states.update(updates)
+    return states
+
+
+def _train_process_states(client, missing_names):
+    states = {}
     history = _load_client_process_history(client, missing_names)
     history_days = history["history_days"]
     snapshot_count = history["snapshot_count"]

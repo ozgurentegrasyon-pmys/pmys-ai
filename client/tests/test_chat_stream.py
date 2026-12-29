@@ -114,9 +114,7 @@ class OllamaStreamTests(SimpleTestCase):
 class ChatStreamApiTests(GatewayTestCase):
     @patch.object(AIService, "ensure_available")
     @patch.object(AIService, "_send_request_to_colab")
-    def test_panel_distinguishes_partial_model_answer_from_unavailable_model(
-        self, send, available
-    ):
+    def test_panel_distinguishes_partial_model_answer_from_unavailable_model(self, send, available):
         from client.models import Client
 
         device = Client.objects.create(
@@ -124,37 +122,27 @@ class ChatStreamApiTests(GatewayTestCase):
         )
         payload = {"message": "Durum nedir?", "client_uuid": device.uuid}
         send.return_value = ChatOutput("İşlemci etkin.", "idle")
-        result = self.client.post(
-            "/client/ai/chat/", payload, content_type="application/json"
-        )
+        result = self.client.post("/client/ai/chat/", payload, content_type="application/json")
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.json()["partial"], True)
         self.assertIn("İşlemci etkin.", result.json()["response"])
         send.return_value = ChatOutput("", "startup")
-        result = self.client.post(
-            "/client/ai/chat/", payload, content_type="application/json"
-        )
+        result = self.client.post("/client/ai/chat/", payload, content_type="application/json")
         self.assertEqual(result.status_code, 503)
         self.assertIn("CPU %73", result.json()["error"])
         self.assertIn("model yorumu değildir", result.json()["error"])
 
     @patch("client.ai_service.read_chat")
-    def test_cpu_chat_uses_its_configured_budget_and_keeps_original_payload(
-        self, stream
-    ):
+    def test_cpu_chat_uses_its_configured_budget_and_keeps_original_payload(self, stream):
         service = AIService()
         service.timeout_multiplier = 3
         service.max_read_timeout = 360
         with patch.object(service, "ensure_configured"):
-            service._send_request_to_colab(
-                "Tam soru", timeout=120, system_message="Rehber"
-            )
+            service._send_request_to_colab("Tam soru", timeout=120, system_message="Rehber")
         self.assertEqual(stream.await_args.kwargs["total"], 360)
         self.assertEqual(stream.await_args.kwargs["first"], 360)
         self.assertEqual(stream.await_args.kwargs["idle"], 360)
-        self.assertEqual(
-            stream.await_args.args[1]["messages"][-1]["content"], "Tam soru"
-        )
+        self.assertEqual(stream.await_args.args[1]["messages"][-1]["content"], "Tam soru")
 
     @patch("client.ai_service.read_chat")
     def test_cpu_chat_respects_a_shorter_administrator_timeout(self, stream):

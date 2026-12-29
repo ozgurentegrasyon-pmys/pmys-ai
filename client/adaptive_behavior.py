@@ -89,43 +89,53 @@ def _learning_state(reason, sample_count=0, history_days=0):
     }
 
 
+def activity_sample(details):
+    if not isinstance(details, dict) or details.get("test_data") is True:
+        return None
+    if details.get("sensor_available", True) is not True:
+        return None
+    user = details.get("username")
+    if not isinstance(user, str) or not 0 < len(user.strip()) <= 150:
+        return None
+    username = normalize_behavior_username(user)
+    score = details.get("activity_score")
+    if username.casefold() == "unknown" or isinstance(score, bool):
+        return None
+    try:
+        score = float(score)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if 0 <= score <= 100:
+        return username, score
+    return None
+
+
 def _get_training_rows(client, username):
-    cutoff = now() - timedelta(days=USER_BEHAVIOR_BASELINE_DAYS)
-    logs = list(
+    end = now()
+    logs = (
         ClientLog.objects.filter(
             client=client,
             action="user_activity",
-            timestamp__gte=cutoff,
-            details__username=username,
+            timestamp__gte=end - timedelta(days=USER_BEHAVIOR_BASELINE_DAYS),
+            timestamp__lte=end,
         )
-        .order_by("timestamp")
+        .order_by("timestamp", "pk")
         .values("timestamp", "details")
     )
     training_rows = []
     first_valid_timestamp = None
-    for log in logs:
-        details = log.get("details")
-        if not isinstance(details, dict):
+    for log in logs.iterator():
+        details = log["details"]
+        sample = activity_sample(details)
+        if sample is None or sample[0] != username:
             continue
-        if details.get("test_data") is True:
-            continue
-        if details.get("sensor_available", True) is False:
-            continue
-        activity_score = details.get("activity_score")
-        if activity_score is None:
-            continue
-        try:
-            activity_score = float(activity_score)
-        except (TypeError, ValueError):
-            continue
-        if not 0.0 <= activity_score <= 100.0:
-            continue
+        activity_score = sample[1]
         timestamp = localtime(log["timestamp"])
         hour = details.get("hour")
         weekday = details.get("weekday")
-        if hour is None:
+        if type(hour) not in (int, float) or not 0 <= hour < 24:
             hour = timestamp.hour + timestamp.minute / 60.0
-        if weekday is None:
+        if type(weekday) is not int or not 0 <= weekday < 7:
             weekday = timestamp.weekday()
         row = dict(details)
         row["activity_score"] = activity_score

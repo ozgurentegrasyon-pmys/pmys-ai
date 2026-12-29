@@ -1,4 +1,6 @@
 from rest_framework import serializers
+from .services.heartbeat import is_online, online_cutoff
+from .services.measurements import METRICS
 from .models import (
     Client,
     ClientLog,
@@ -8,6 +10,20 @@ from .models import (
 
 
 class ClientSerializer(serializers.ModelSerializer):
+    def to_representation(self, instance):
+        result = super().to_representation(instance)
+        if instance.measurements_stale and isinstance(result.get("system_info"), dict):
+            result["system_info"] = {
+                field: value
+                for field, value in result["system_info"].items()
+                if field not in METRICS and field not in ("cpu", "cpu_temp")
+            }
+        if "online_cutoff" not in self.context:
+            self.context["online_cutoff"] = online_cutoff()
+        if not is_online(instance, self.context["online_cutoff"]):
+            result.update(status="Offline", is_active=False, users_logged_in=[])
+        return result
+
     class Meta:
         model = Client
         fields = "__all__"
@@ -23,6 +39,7 @@ class ClientSerializer(serializers.ModelSerializer):
             "status",
             "is_active",
             "system_info",
+            "measurements_stale",
         ]
 
     def validate(self, attrs):
@@ -45,7 +62,11 @@ class ClientLogSerializer(serializers.ModelSerializer):
 
         data = super().to_representation(instance)
         details = data.get("details")
-        if data.get("action") == "SYSTEM_WARNING" and isinstance(details, dict) and details.get("alert_type") == "disk_capacity_prediction":
+        if (
+            data.get("action") == "SYSTEM_WARNING"
+            and isinstance(details, dict)
+            and details.get("alert_type") == "disk_capacity_prediction"
+        ):
             data["details"] = {**details, "reason": capacity_warning_text(details)}
         return data
 

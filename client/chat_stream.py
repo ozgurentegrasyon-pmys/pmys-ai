@@ -6,6 +6,9 @@ from dataclasses import dataclass
 import httpx
 
 
+HTTP_FAILURES = {429: "busy", 503: "unavailable", 504: "deadline"}
+
+
 @dataclass(frozen=True)
 class ChatOutput:
     text: str
@@ -79,9 +82,7 @@ async def ollama_frames(response):
         yield json.loads(buffer)
 
 
-async def chat_events(
-    url, payload, headers, *, connect, first, idle, total, transport=None
-):
+async def chat_events(url, payload, headers, *, connect, first, idle, total, transport=None):
     loop = asyncio.get_running_loop()
     deadline = loop.time() + total
     progress = loop.time() + first
@@ -92,9 +93,7 @@ async def chat_events(
         async with httpx.AsyncClient(
             transport=transport,
             follow_redirects=True,
-            timeout=httpx.Timeout(
-                connect=connect, read=None, write=connect, pool=connect
-            ),
+            timeout=httpx.Timeout(connect=connect, read=None, write=connect, pool=connect),
         ) as client:
             request = client.build_request(
                 "POST", url, json={**payload, "stream": True}, headers=headers
@@ -110,16 +109,22 @@ async def chat_events(
                             raise TimeoutError
                         async with asyncio.timeout_at(min(deadline, progress)):
                             item = await anext(frames)
-                        if not isinstance(item, dict) or item.get("error"):
+                        if (
+                            not isinstance(item, dict)
+                            or item.get("error")
+                            or type(item.get("done", False)) is not bool
+                            or item.get("done_reason") not in (None, "", "stop", "length")
+                        ):
                             reason = "upstream_error"
                             break
-                        message = item.get("message")
-                        text = (
-                            message.get("content")
-                            if isinstance(message, dict)
-                            else None
-                        )
-                        if isinstance(text, str) and text:
+                        message = item.get("message", {})
+                        if not isinstance(message, dict) or not isinstance(
+                            message.get("content", ""), str
+                        ):
+                            reason = "upstream_error"
+                            break
+                        text = message.get("content")
+                        if text:
                             part = visible.feed(text)
                             if part.strip():
                                 received = True
@@ -127,23 +132,19 @@ async def chat_events(
                             if part:
                                 yield "text", part
                         if item.get("done"):
-                            reason = (
-                                "length"
-                                if item.get("done_reason") == "length"
-                                else "complete"
-                            )
+                            reason = "length" if item.get("done_reason") == "length" else "complete"
                             break
                 finally:
                     await frames.aclose()
             finally:
                 await response.aclose()
     except TimeoutError:
-        reason = (
-            "deadline" if loop.time() >= deadline else "idle" if received else "startup"
-        )
+        reason = "deadline" if loop.time() >= deadline else "idle" if received else "startup"
     except StopAsyncIteration:
         pass
-    except (httpx.HTTPError, ValueError):
+    except httpx.HTTPStatusError as exc:
+        reason = HTTP_FAILURES.get(exc.response.status_code, "upstream_error")
+    except (httpx.HTTPError, ValueError, RecursionError):
         reason = "upstream_error"
     yield "end", reason
 
@@ -186,9 +187,7 @@ def response_lines(events, unavailable):
                     yield frame(type="done", partial=value != "complete", reason=value)
                     return
                 else:
-                    yield frame(
-                        type="error", error=str(unavailable(failure_message(value)))
-                    )
+                    yield frame(type="error", error=str(unavailable(failure_message(value))))
                     return
         finally:
             if task is not None:
@@ -203,6 +202,8 @@ def response_lines(events, unavailable):
 
 def failure_message(reason):
     return {
+        "busy": "Model şu anda yoğun. Biraz sonra yeniden deneyin.",
+        "unavailable": "Model hizmeti şu anda kullanılamıyor. Biraz sonra yeniden deneyin.",
         "startup": "Model ilk metni bekleme süresi içinde göndermedi.",
         "deadline": "Toplam bekleme süresinde kullanılabilir model yanıtı alınamadı.",
         "upstream_error": "Model hizmetinden yanıt alınamadı.",

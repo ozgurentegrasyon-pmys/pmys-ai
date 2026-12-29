@@ -31,6 +31,41 @@ class InventoryTests(GatewayTestCase):
         self.assertEqual(self.search("CPU kullanımı %105'i aşanlar").status_code, 400)
         model.assert_not_called()
 
+    @patch("client.ai_service.AIService._send_request_to_colab", return_value="{}")
+    def test_connection_filter_does_not_need_an_inference_server(self, model):
+        Client.objects.create(uuid="inactive", status="Online", is_active=False)
+        cases = (
+            ("ÇEVRİM İÇİ İSTEMCİLERİ GÖSTER", ["first", "second"]),
+            ("çevrimdışı cihazlar", ["inactive"]),
+            ("Çevrim dışı olanları listele", ["inactive"]),
+            ("online", ["first", "second"]),
+        )
+        for query, expected in cases:
+            with self.subTest(query=query):
+                response = self.search(query)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual([item["uuid"] for item in response.json()["results"]], expected)
+        model.assert_not_called()
+
+    @patch("client.ai_service.AIService._send_request_to_colab", return_value="{}")
+    def test_metric_boundaries_and_turkish_decimals(self, model):
+        cases = (
+            ("CPU >= %88", ["first"]),
+            ("İşlemci kullanımı %88'in üzerinde olanlar", []),
+            ("CPU kullanımı %12 ve altı", ["second"]),
+            ("İşlemci kullanımı %12,5'in altında olan cihazlar", ["second"]),
+            ("CPU kullanımı %88 ve üzeri", ["first"]),
+            ("CPU < %12", []),
+            ("cpu kullanımı yüzde 15'i aşanlar", ["first"]),
+        )
+        for query, expected in cases:
+            with self.subTest(query=query):
+                response = self.search(query)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual([item["uuid"] for item in response.json()["results"]], expected)
+        self.assertEqual(self.search("CPU >= %110").status_code, 400)
+        model.assert_not_called()
+
     @patch("client.views.AIService.translate_query_to_orm")
     def test_invalid_queries_do_not_expand_to_all_clients(self, translate):
         for invalid in (None, [], {}, {"filters": []}, {"filters": {}}):
@@ -51,9 +86,7 @@ class InventoryTests(GatewayTestCase):
 
     @patch("client.views.AIService.translate_query_to_orm")
     def test_valid_device_filter(self, translate):
-        translate.return_value = {
-            "filters": {"status": "online", "system_info__cpu_usage__gt": 80}
-        }
+        translate.return_value = {"filters": {"status": "online", "system_info__cpu_usage__gt": 80}}
         rows = self.search("İşlemci kullanımı yüksek cihazlar").json()["results"]
         self.assertEqual([row["uuid"] for row in rows], ["first"])
 
@@ -93,7 +126,7 @@ class InventoryTests(GatewayTestCase):
     @patch("client.ai_service.AIService.analyze_package_impact", autospec=True)
     def test_expiration_during_analysis_wins_over_late_response(self, model):
         report = PackageSimulationReport.objects.create(
-            client=self.device, package_name="bash", action_type="remove"
+            client=self.device, package_name="tree", action_type="remove"
         )
         observed = []
 
@@ -106,7 +139,7 @@ class InventoryTests(GatewayTestCase):
 
         model.side_effect = respond
         result = complete_package_simulation(
-            self.device, {"job_id": str(report.job_id), "success": True, "output": "bash"}
+            self.device, {"job_id": str(report.job_id), "success": True, "output": "tree"}
         )
         self.assertEqual(result.status, "failed")
         self.assertEqual(result.error_message, "Süre doldu")
@@ -134,9 +167,9 @@ class InventoryTests(GatewayTestCase):
         ClientLog.objects.create(client=self.device, action="crash_metric_window", details=previous)
         service = apps.get_app_config("client")
         with patch.object(service, "crash_model", bundle):
-            service.process_telemetry({
-                "action": "crash_prediction_check", "details": current, "uuid": self.device.uuid
-            })
+            service.process_telemetry(
+                {"action": "crash_prediction_check", "details": current, "uuid": self.device.uuid}
+            )
         alert = ClientLog.objects.get(action="SECURITY_ALERT")
         self.assertIsNone(alert.details["temp_delta"])
         self.assertEqual(alert.details["cpu_delta"], 12)

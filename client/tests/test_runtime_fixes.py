@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from uuid import uuid4
 import json
 import os
 from pathlib import Path
@@ -294,7 +295,9 @@ class AIAvailabilityTests(GatewayTestCase):
 class RuntimeModelAndApiTests(GatewayTestCase):
     def setUp(self):
         super().setUp()
-        self.client_record = Client.objects.create(uuid="test-agent", hostname="test")
+        self.client_record = Client.objects.create(
+            uuid="test-agent", hostname="test", status="Online", pmys_device_id=uuid4()
+        )
 
     def test_offline_status_update_does_not_touch_last_seen(self):
         original = self.client_record.last_seen

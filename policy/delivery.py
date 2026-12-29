@@ -7,8 +7,17 @@ from django.db.models import Q
 from django.utils.timezone import now
 from rest_framework.exceptions import ValidationError
 
+from client.services.heartbeat import is_online
 from client.services.messaging import publish_agent_command
 from policy.models import Policy, PolicyAssignment, PolicyDelivery, PolicyLog
+
+
+def whole_number(value):
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdecimal():
+        return int(value)
+    raise ValueError
 
 
 def validate_policy(policy):
@@ -17,16 +26,14 @@ def validate_policy(policy):
         raise ValidationError({"detail": "Politika parametreleri bir nesne olmalıdır."})
     kind = policy.policy_type.name
     if kind not in {"auto_lock_screen", "password_expiration_interval"}:
-        raise ValidationError(
-            {"detail": "Bu kural türünü Yapay Zekâ ajanı desteklemiyor."}
-        )
+        raise ValidationError({"detail": "Bu kural türünü Yapay Zekâ ajanı desteklemiyor."})
     try:
         if kind == "auto_lock_screen":
-            if not 1 <= int(parameters.get("time", 0)) <= 1440:
+            if not 1 <= whole_number(parameters.get("time", 0)) <= 1440:
                 raise ValueError
         else:
-            maximum = int(parameters.get("max_days", 90))
-            warning = int(parameters.get("warning_before", 7))
+            maximum = whole_number(parameters.get("max_days", 90))
+            warning = whole_number(parameters.get("warning_before", 7))
             if not 1 <= maximum <= 99999 or not 0 <= warning <= maximum:
                 raise ValueError
     except (ValueError, TypeError, OverflowError):
@@ -54,10 +61,11 @@ def validate_recipient(policy, username):
 
 
 @transaction.atomic
-def queue_user_policies(user, client=None, retry_failed=False):
+def queue_user_policies(user, client=None, retry_failed=False, retry_policy_ids=None):
     if not user.is_active:
         PolicyDelivery.objects.filter(user=user, status="queued").delete()
-        return
+        return 0
+    queued = 0
     policies = list(
         Policy.objects.filter(Q(users=user) | Q(assignments__assigned_to=user))
         .select_related("policy_type")
@@ -88,7 +96,12 @@ def queue_user_policies(user, client=None, retry_failed=False):
                 defaults={"payload": payload},
             )
             if not created and (
-                delivery.payload != payload or (retry_failed and delivery.status == "failed")
+                delivery.payload != payload
+                or (
+                    retry_failed
+                    and delivery.status == "failed"
+                    and (retry_policy_ids is None or policy.pk in retry_policy_ids)
+                )
             ):
                 delivery.payload = payload
                 delivery.event_id = uuid.uuid4()
@@ -100,6 +113,7 @@ def queue_user_policies(user, client=None, retry_failed=False):
                 delivery.save()
                 created = True
             if created:
+                queued += 1
                 PolicyLog.objects.create(
                     action="policy_queued",
                     details={
@@ -108,17 +122,24 @@ def queue_user_policies(user, client=None, retry_failed=False):
                         "policy_event_id": str(delivery.event_id),
                     },
                 )
+    return queued
 
 
 @transaction.atomic
-def synchronize_user_assignments(user):
+def synchronize_user_assignments(user, retry_policy_ids=None):
     policy_ids = list(user.policies.values_list("id", flat=True))
     PolicyAssignment.objects.filter(assigned_to=user).exclude(policy_id__in=policy_ids).delete()
-    existing = set(PolicyAssignment.objects.filter(assigned_to=user).values_list("policy_id", flat=True))
-    PolicyAssignment.objects.bulk_create(
-        [PolicyAssignment(assigned_to=user, policy_id=pk) for pk in policy_ids if pk not in existing]
+    existing = set(
+        PolicyAssignment.objects.filter(assigned_to=user).values_list("policy_id", flat=True)
     )
-    queue_user_policies(user, retry_failed=True)
+    PolicyAssignment.objects.bulk_create(
+        [
+            PolicyAssignment(assigned_to=user, policy_id=pk)
+            for pk in policy_ids
+            if pk not in existing
+        ]
+    )
+    queue_user_policies(user, retry_failed=True, retry_policy_ids=retry_policy_ids)
 
 
 @transaction.atomic
@@ -135,7 +156,16 @@ def process_next_policy_delivery():
     if not delivery.user.is_active or delivery.user.username != delivery.payload.get("username"):
         delivery.delete()
         return True
-    if not delivery.client.users_logged_in.filter(pk=delivery.user_id).exists():
+    info = delivery.client.system_info
+    supported = True
+    if isinstance(info, dict) and "agent_actions" in info:
+        actions = info["agent_actions"]
+        supported = isinstance(actions, list) and "apply_policy" in actions
+    if (
+        not supported
+        or not is_online(delivery.client)
+        or not delivery.client.users_logged_in.filter(pk=delivery.user_id).exists()
+    ):
         delivery.retry_at = now() + timedelta(seconds=30)
         delivery.save(update_fields=["retry_at", "updated_at"])
         return True
@@ -179,15 +209,30 @@ def process_next_policy_delivery():
     return True
 
 
+@transaction.atomic
 def complete_policy_delivery(client, result):
+    if not isinstance(result, dict) or not isinstance(result.get("success"), bool):
+        return
+    try:
+        task_id = uuid.UUID(str(result.get("task_id")))
+    except ValueError:
+        return
     delivery = (
         PolicyDelivery.objects.select_for_update()
-        .filter(client=client, task_id=result.get("task_id"))
+        .filter(client=client, task_id=task_id, status="submitted")
         .first()
     )
     if not delivery:
         return
-    success = result.get("success") is True
+    expected = {
+        "policy_event_id": str(delivery.event_id),
+        "policy_id": delivery.policy_id,
+        "policy_type": delivery.payload.get("policy_type"),
+        "username": delivery.payload.get("username"),
+    }
+    if any(key in result and result[key] != value for key, value in expected.items()):
+        return
+    success = result["success"]
     delivery.status = "applied" if success else "failed"
     delivery.error = (
         ""

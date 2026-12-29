@@ -1,4 +1,6 @@
 import os
+from uuid import UUID
+
 import requests
 
 from client.models import Client
@@ -23,8 +25,7 @@ def publish_agent_command(client_uuid, message, idempotency_key=None):
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key
     response = requests.post(
-        os.environ.get("PMYS_CONTROL_URL", "http://pmys-main:8080").rstrip("/")
-        + "/internal/tasks",
+        os.environ.get("PMYS_CONTROL_URL", "http://pmys-main:8080").rstrip("/") + "/internal/tasks",
         headers=headers,
         json={
             "device_id": str(client.pmys_device_id),
@@ -36,8 +37,13 @@ def publish_agent_command(client_uuid, message, idempotency_key=None):
     )
     response.raise_for_status()
     result = response.json()
-    if not isinstance(result, dict) or not result.get("id"):
-        raise RuntimeError("Control plane returned an invalid task")
+    task_id = result.get("id") if isinstance(result, dict) else None
+    if not isinstance(task_id, str):
+        raise RuntimeError("Görev kimliği alınamadı.")
+    try:
+        UUID(task_id)
+    except ValueError as exc:
+        raise RuntimeError("Görev kimliği geçersiz.") from exc
     return result
 
 

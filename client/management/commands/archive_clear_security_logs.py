@@ -38,7 +38,8 @@ class Command(BaseCommand):
             )
             return
         default_directory = Path(
-            os.environ.get("PMYS_AI_LOG_ARCHIVE_DIR") or Path(settings.BASE_DIR) / "security_log_backups"
+            os.environ.get("PMYS_AI_LOG_ARCHIVE_DIR")
+            or Path(settings.BASE_DIR) / "security_log_backups"
         )
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         output_path = Path(

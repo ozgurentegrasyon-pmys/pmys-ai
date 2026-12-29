@@ -5,3 +5,11 @@ __pycache__/
 .env
 .ruff_cache/
 /dist/
+.pytest_cache/
+.mypy_cache/
+*.tmp
+*.bak
+*.orig
+*.swp
+*~
+.DS_Store

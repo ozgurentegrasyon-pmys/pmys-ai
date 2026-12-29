@@ -34,9 +34,7 @@ class CpuBudgetTests(SimpleTestCase):
         self.assertEqual(self.send(120), 120)
         self.assertEqual(self.send(300), 300)
 
-    @patch.dict(
-        os.environ, {"AI_TIMEOUT_MULTIPLIER": "3", "AI_MAX_READ_TIMEOUT": "360"}
-    )
+    @patch.dict(os.environ, {"AI_TIMEOUT_MULTIPLIER": "3", "AI_MAX_READ_TIMEOUT": "360"})
     def test_cpu_multiplier_applies_to_every_operation_with_upper_limit(self):
         for requested, expected in (
             (60, 180),
@@ -49,13 +47,9 @@ class CpuBudgetTests(SimpleTestCase):
                 self.assertEqual(self.send(requested), expected)
 
     def test_administrator_can_choose_lower_limit_but_not_unbounded_timeout(self):
-        with patch.dict(
-            os.environ, {"AI_TIMEOUT_MULTIPLIER": "3", "AI_MAX_READ_TIMEOUT": "75"}
-        ):
+        with patch.dict(os.environ, {"AI_TIMEOUT_MULTIPLIER": "3", "AI_MAX_READ_TIMEOUT": "75"}):
             self.assertEqual(self.send(120), 75)
-        with patch.dict(
-            os.environ, {"AI_TIMEOUT_MULTIPLIER": "20", "AI_MAX_READ_TIMEOUT": "900"}
-        ):
+        with patch.dict(os.environ, {"AI_TIMEOUT_MULTIPLIER": "20", "AI_MAX_READ_TIMEOUT": "900"}):
             self.assertEqual(self.send(120), 360)
 
     def test_invalid_multiplier_and_limit_use_finite_positive_defaults(self):
@@ -90,19 +84,23 @@ class CpuBudgetTests(SimpleTestCase):
 
     def test_connection_failure_keeps_existing_unavailable_message(self):
         self.session.post.side_effect = requests.ConnectionError("connection refused")
-        with self.assertRaisesMessage(
-            AIServiceUnavailable, "AI servisine şu anda ulaşılamıyor"
-        ):
+        with self.assertRaisesMessage(AIServiceUnavailable, "AI servisine şu anda ulaşılamıyor"):
             self.send(120)
 
 
 class ChatContextTests(SimpleTestCase):
     @patch.object(AIService, "ensure_available")
-    @patch.object(AIService, "_send_request_to_colab", return_value="Ölçüm yüksek kullanımı gösteriyor.")
-    def test_selected_metrics_and_full_question_reach_model_without_unrelated_inventory(self, send, available):
+    @patch.object(
+        AIService, "_send_request_to_colab", return_value="Ölçüm yüksek kullanımı gösteriyor."
+    )
+    def test_selected_metrics_and_full_question_reach_model_without_unrelated_inventory(
+        self, send, available
+    ):
         question = "Seçili istemcinin ölçümünü değerlendir. " * 12 + "Sonda kalması gereken soru?"
         for hostname, cpu in (("örnek-a", 71), ("örnek-b", 14)):
-            response = AIService().chat_with_admin(question, {"Hostname": hostname, "cpu_usage": cpu, "raw_config": "private-fixture"})
+            response = AIService().chat_with_admin(
+                question, {"Hostname": hostname, "cpu_usage": cpu, "raw_config": "private-fixture"}
+            )
             prompt = send.call_args.args[0]
             self.assertIn(question, prompt)
             self.assertIn(hostname, prompt)
@@ -125,9 +123,20 @@ class ChatContextTests(SimpleTestCase):
         from client.models import Client, ClientLog
         from client.serializers import ClientLogSerializer
 
-        details = {"alert_type": "disk_capacity_prediction", "reason": "Eski metin", "partition": "/", "current_usage": 92.66666666666667,
-                   "growth_gb_per_day": 3.9576, "days_remaining": 3.71, "history_days": 4.01}
-        row = ClientLog(client=Client(uuid="fixture", hostname="örnek"), action="SYSTEM_WARNING", details=details)
+        details = {
+            "alert_type": "disk_capacity_prediction",
+            "reason": "Eski metin",
+            "partition": "/",
+            "current_usage": 92.66666666666667,
+            "growth_gb_per_day": 3.9576,
+            "days_remaining": 3.71,
+            "history_days": 4.01,
+        }
+        row = ClientLog(
+            client=Client(uuid="fixture", hostname="örnek"),
+            action="SYSTEM_WARNING",
+            details=details,
+        )
         output = ClientLogSerializer(row).data["details"]
         self.assertEqual(output["reason"], capacity_warning_text(details))
         self.assertIn("%92,7", output["reason"])
@@ -163,12 +172,8 @@ class ChatContextTests(SimpleTestCase):
         "_send_request_to_colab",
         return_value="Sistem raporları Yapay Zeka bölümündedir.",
     )
-    def test_ui_questions_retain_retrieved_module_guidance(
-        self, send, get_rag, available
-    ):
-        get_rag.return_value.get_context.return_value = (
-            "Test guide: Yapay Zeka, sistem raporları."
-        )
+    def test_ui_questions_retain_retrieved_module_guidance(self, send, get_rag, available):
+        get_rag.return_value.get_context.return_value = "Test guide: Yapay Zeka, sistem raporları."
         message = "PMYS arayüzünde sistem raporları nerede?"
         result = AIService().chat_with_admin(message)
         get_rag.assert_called_once()
@@ -186,8 +191,15 @@ class DeadlineApiTests(GatewayTestCase):
         question = "Seçili cihazın durumunu değerlendir."
         for uuid, cpu in (("fixture-a", 71), ("fixture-b", 14)):
             Client.objects.create(uuid=uuid, hostname=uuid, system_info={"cpu_usage": cpu})
-        for uuid, expected, other in (("fixture-a", 71, "fixture-b"), ("fixture-b", 14, "fixture-a")):
-            response = self.client.post("/client/ai/chat/", {"message": question, "client_uuid": uuid}, content_type="application/json")
+        for uuid, expected, other in (
+            ("fixture-a", 71, "fixture-b"),
+            ("fixture-b", 14, "fixture-a"),
+        ):
+            response = self.client.post(
+                "/client/ai/chat/",
+                {"message": question, "client_uuid": uuid},
+                content_type="application/json",
+            )
             self.assertEqual(response.status_code, 200)
             prompt = send.call_args.args[0]
             self.assertIn(question, prompt)

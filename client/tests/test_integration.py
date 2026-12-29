@@ -14,9 +14,7 @@ from client.services.messaging import send_package_check, publish_agent_command
 
 class GatewayTestCase(TestCase):
     def setUp(self):
-        self.environment = patch.dict(
-            os.environ, {"PMYS_INTERNAL_TOKEN": "test-internal-token"}
-        )
+        self.environment = patch.dict(os.environ, {"PMYS_INTERNAL_TOKEN": "test-internal-token"})
         self.environment.start()
         self.addCleanup(self.environment.stop)
         call_command("seed_ai", verbosity=0)
@@ -71,9 +69,7 @@ class IntegrationTests(GatewayTestCase):
             self.assertEqual(self.heartbeat().status_code, 403)
 
     def test_gateway_requires_named_user_for_legacy_endpoints(self):
-        self.assertEqual(
-            self.client.get("/client/clients/", HTTP_X_PMYS_USER="").status_code, 403
-        )
+        self.assertEqual(self.client.get("/client/clients/", HTTP_X_PMYS_USER="").status_code, 403)
 
     def test_central_identity_survives_rename_and_separates_historical_devices(self):
         legacy = Client.objects.create(uuid=self.device_id, hostname="pardus-test")
@@ -183,9 +179,7 @@ class IntegrationTests(GatewayTestCase):
         self.heartbeat()
         response = Mock()
         response.json.return_value = {"id": str(uuid.uuid4()), "status": "pending"}
-        with patch(
-            "client.services.messaging.requests.post", return_value=response
-        ) as post:
+        with patch("client.services.messaging.requests.post", return_value=response) as post:
             result = send_package_check(self.device_id, "curl", "remove", self.event_id)
         request = post.call_args.kwargs
         self.assertEqual(request["json"]["device_id"], self.device_id)
@@ -266,9 +260,7 @@ class IntegrationTests(GatewayTestCase):
         from policy.models import PolicyType
 
         call_command("seed_ai", verbosity=0)
-        self.assertEqual(
-            get_user_model().objects.filter(username="pmys-gateway").count(), 1
-        )
+        self.assertEqual(get_user_model().objects.filter(username="pmys-gateway").count(), 1)
         self.assertEqual(PolicyType.objects.count(), 2)
         self.assertFalse(
             get_user_model().objects.get(username="pmys-gateway").has_usable_password()

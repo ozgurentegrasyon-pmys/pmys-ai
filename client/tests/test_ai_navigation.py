@@ -18,7 +18,9 @@ class NavigationTests(GatewayTestCase):
     @patch.object(AIService, "chat_with_admin", return_value={"response": "Tamam"})
     def test_chat_does_not_guess_the_selected_device(self, chat):
         self.assertEqual(self.post("chat", message=" ").status_code, 400)
-        self.assertEqual(self.post("chat", message="Durum?", client_uuid="missing").status_code, 404)
+        self.assertEqual(
+            self.post("chat", message="Durum?", client_uuid="missing").status_code, 404
+        )
         chat.assert_not_called()
         self.post("chat", message="Durum?")
         self.assertEqual(chat.call_args.args[1]["Hostname"], "cihaz-a")
@@ -35,7 +37,9 @@ class NavigationTests(GatewayTestCase):
             client=self.device, action="SECURITY_ALERT", details={"reason": "Disk dolu"}
         )
         self.assertEqual(self.post("analyze_logs", log_id=-1).status_code, 400)
-        self.assertEqual(self.post("analyze_logs", log_id=record.pk+1, logs="eski").status_code, 404)
+        self.assertEqual(
+            self.post("analyze_logs", log_id=record.pk + 1, logs="eski").status_code, 404
+        )
         send.assert_not_called()
         for value in ("{", "[]", "{}", '{"ozet":[],"kok_neden":"x"}'):
             send.return_value = value
@@ -48,10 +52,14 @@ class NavigationTests(GatewayTestCase):
 
     def test_disk_count_and_last_page_exclude_unrelated_alerts(self):
         for kind in ("disk_failure", "kernel_tuning"):
-            ClientLog.objects.bulk_create([
-                ClientLog(client=self.device, action="SECURITY_ALERT", details={"alert_type":kind})
-                for _ in range(53)
-            ])
+            ClientLog.objects.bulk_create(
+                [
+                    ClientLog(
+                        client=self.device, action="SECURITY_ALERT", details={"alert_type": kind}
+                    )
+                    for _ in range(53)
+                ]
+            )
         path = "/client/client_logs/?action=SECURITY_ALERT&alert_type=disk_failure"
         first = self.client.get(path).json()
         last = self.client.get(path + "&type=alerts&page=2").json()

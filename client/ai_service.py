@@ -7,9 +7,18 @@ import re
 import os
 import threading
 import time
+from .services.inventory_query import inventory_query
+from .services.measurements import measured_metrics
 from .services.model_profile import read_model_profile
 from urllib.parse import urlsplit
-from .chat_stream import ChatOutput, chat_events, failure_message, read_chat, response_lines
+from .chat_stream import (
+    HTTP_FAILURES,
+    ChatOutput,
+    chat_events,
+    failure_message,
+    read_chat,
+    response_lines,
+)
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -18,6 +27,43 @@ logger = logging.getLogger(__name__)
 
 class AIServiceUnavailable(RuntimeError):
     pass
+
+
+def _load_profile():
+    try:
+        profile = read_model_profile()
+        if profile is None:
+            return {}
+        if not isinstance(profile, dict):
+            raise ValueError
+        if "model" in profile and (
+            not isinstance(profile["model"], str) or not profile["model"].strip()
+        ):
+            raise ValueError
+        parameters = profile.get("parameters", {})
+        if not isinstance(parameters, dict):
+            raise ValueError
+        for key, low, high, types in (
+            ("num_ctx", 128, 131072, (int,)),
+            ("num_predict", 1, 32768, (int,)),
+            ("temperature", 0, 2, (int, float)),
+            ("top_p", 0, 1, (int, float)),
+            ("top_k", 0, 200, (int,)),
+            ("repeat_penalty", 0.1, 3, (int, float)),
+        ):
+            if key in parameters:
+                value = parameters[key]
+                if type(value) not in types or not low <= value <= high:
+                    raise ValueError
+        if "keep_alive" in parameters:
+            value = parameters["keep_alive"]
+            if type(value) not in (str, int) or not re.fullmatch(
+                r"-1|0|[1-9][0-9]{0,5}[smh]", str(value)
+            ):
+                raise ValueError
+        return profile
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        raise AIServiceUnavailable("Model deposundaki ayarlar okunamadı.") from exc
 
 
 class AIService:
@@ -31,14 +77,12 @@ class AIService:
         self.rag = None
         self.connect_timeout = self._env_float("AI_CONNECT_TIMEOUT", 3.0)
         self.health_timeout = self._env_float("AI_HEALTH_TIMEOUT", 3.0)
-        self.max_read_timeout = min(
-            360.0, self._env_float("AI_MAX_READ_TIMEOUT", 360.0)
-        )
+        self.max_read_timeout = min(360.0, self._env_float("AI_MAX_READ_TIMEOUT", 360.0))
         self.timeout_multiplier = self._env_float("AI_TIMEOUT_MULTIPLIER", 1.0)
         self.num_ctx = self._env_int("AI_NUM_CTX", 4096)
         self.num_predict = self._env_int("AI_NUM_PREDICT", 512)
         self.keep_alive = os.environ.get("AI_KEEP_ALIVE", "-1" if self.local_host else "30m")
-        profile = read_model_profile() or {}
+        profile = _load_profile()
         self.model = model_name or profile.get("model", self.model)
         parameters = profile.get("parameters", {})
         self.num_ctx = parameters.get("num_ctx", self.num_ctx)
@@ -126,9 +170,7 @@ class AIService:
                 respect_retry_after_header=True,
                 raise_on_status=False,
             )
-            adapter = HTTPAdapter(
-                max_retries=retry, pool_connections=10, pool_maxsize=10
-            )
+            adapter = HTTPAdapter(max_retries=retry, pool_connections=10, pool_maxsize=10)
             session = requests.Session()
             session.mount("https://", adapter)
             session.mount("http://", adapter)
@@ -147,22 +189,28 @@ class AIService:
         return self.rag
 
     def _clean_response(self, content):
-        if not content or not isinstance(content, str):
+        if not isinstance(content, str):
             return content
-        if "</think>" in content:
-            content = content.split("</think>")[-1]
-        content = re.sub("```(?:json)?", "", content).strip()
-        try:
-            json.loads(content)
+        content = re.sub(
+            r"^(?:<(think|analysis)\b[^>]*>.*?</\1>\s*)+", "", content.strip(), flags=re.I | re.S
+        )
+        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content, re.I | re.S)
+        if fenced:
+            content = fenced.group(1)
+        if content.startswith(("{", "[")):
             return content
-        except json.JSONDecodeError:
-            match = re.search("(\\{.*\\}|\\[.*\\])", content, re.DOTALL)
-            if match:
-                return match.group(0)
-            return content
+        match = re.search(r"(\{.*\}|\[.*\])", content, re.S)
+        return match.group(0) if match else content
 
     def _send_request_to_colab(
-        self, prompt, json_mode=False, timeout=120, num_predict=None, system_message=None, live=False, response_schema=None
+        self,
+        prompt,
+        json_mode=False,
+        timeout=120,
+        num_predict=None,
+        system_message=None,
+        live=False,
+        response_schema=None,
     ):
         self.ensure_configured()
         url = f"{self.host}/api/chat"
@@ -195,53 +243,63 @@ class AIService:
             cpu_profile = self.timeout_multiplier > 1
             total = budget if cpu_profile else min(budget, 180.0)
             limits = dict(
-                connect=self.connect_timeout, first=total if cpu_profile else min(total, 90.0),
-                idle=total if cpu_profile else min(total, 30.0), total=total,
+                connect=self.connect_timeout,
+                first=total if cpu_profile else min(total, 90.0),
+                idle=total if cpu_profile else min(total, 30.0),
+                total=total,
             )
             if live:
                 return chat_events(url, payload, headers, **limits)
             return asyncio.run(read_chat(url, payload, headers, **limits))
         try:
-            logger.info(
-                f" AI İSTEĞİ: {self.host} (Model: {self.model}, JSON Modu: {json_mode})"
-            )
+            logger.info("Model isteği gönderiliyor.")
             started_at = time.monotonic()
-            read_timeout = min(
-                float(timeout) * self.timeout_multiplier, self.max_read_timeout
-            )
+            read_timeout = min(float(timeout) * self.timeout_multiplier, self.max_read_timeout)
             response = self._get_session().post(
                 url,
                 json=payload,
                 headers=headers,
                 timeout=(self.connect_timeout, read_timeout),
             )
-            if response.status_code == 200:
-                response_data = response.json()
-                content = response_data.get("message", {}).get("content", "")
-                elapsed = time.monotonic() - started_at
-                load_seconds = response_data.get("load_duration", 0) / 1000000000
-                eval_count = response_data.get("eval_count", 0)
-                eval_seconds = response_data.get("eval_duration", 0) / 1000000000
-                token_rate = eval_count / eval_seconds if eval_seconds else 0
-                logger.info(
-                    f" AI YANITI ALINDI (Süre: {elapsed:.1f}s, Model yükleme: {load_seconds:.1f}s, Hız: {token_rate:.1f} token/s, Uzunluk: {len(content)})"
+            if response.status_code in HTTP_FAILURES:
+                raise AIServiceUnavailable(failure_message(HTTP_FAILURES[response.status_code]))
+            if response.status_code != 200:
+                raise AIServiceUnavailable(
+                    f"Model hizmeti HTTP {response.status_code} yanıtı verdi."
                 )
-                return content
-            raise AIServiceUnavailable(
-                f"AI servisi HTTP {response.status_code} yaniti verdi."
+            data = response.json()
+            if not isinstance(data, dict) or data.get("error"):
+                raise ValueError
+            if data.get("done", True) is not True or data.get("done_reason") not in (
+                None,
+                "",
+                "stop",
+            ):
+                raise AIServiceUnavailable(
+                    "Model yanıtı tamamlanamadı. Daha kısa bir istekle yeniden deneyin."
+                )
+            message = data.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError
+            logger.info(
+                "Model yanıtı alındı (%.1f sn, %s karakter).",
+                time.monotonic() - started_at,
+                len(content),
             )
+            return content
         except AIServiceUnavailable:
             raise
         except requests.exceptions.RequestException as exc:
             if self._is_read_timeout(exc):
-                logger.warning("AI modeli süre sınırında yanıt vermedi: %s", exc)
+                logger.warning("Model yanıtı zaman aşımına uğradı.")
                 raise AIServiceUnavailable(
                     "Model süre sınırı içinde yanıt veremedi. Daha kısa bir istekle yeniden deneyin."
                 ) from exc
-            logger.warning("AI servisine baglanilamadi: %s", exc)
+            logger.warning("Model hizmetine bağlanılamadı: %s", type(exc).__name__)
             raise AIServiceUnavailable("AI servisine şu anda ulaşılamıyor.") from exc
-        except (ValueError, TypeError, KeyError) as exc:
-            logger.warning("AI servisi gecersiz yanit verdi: %s", exc)
+        except (ValueError, TypeError, KeyError, RecursionError) as exc:
+            logger.warning("Model yanıtı geçersiz: %s", type(exc).__name__)
             raise AIServiceUnavailable("AI servisi geçersiz bir yanıt verdi.") from exc
 
     @staticmethod
@@ -267,14 +325,26 @@ class AIService:
                     pending.append(nested)
         return False
 
+    @staticmethod
+    def _output_schema(**fields):
+        return {
+            "type": "object",
+            "properties": fields,
+            "required": list(fields),
+            "additionalProperties": False,
+        }
+
     def _analysis_response(self, prompt, timeout, schema=None):
         raw = self._send_request_to_colab(
             prompt, json_mode=True, timeout=timeout, response_schema=schema
         )
         try:
             result = json.loads(self._clean_response(raw))
-        except (TypeError, ValueError) as exc:
-            raise AIServiceUnavailable("Model yanıtı tamamlanamadı. Lütfen yeniden deneyin.") from exc
+            json.dumps(result, allow_nan=False)
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise AIServiceUnavailable(
+                "Model yanıtı tamamlanamadı. Lütfen yeniden deneyin."
+            ) from exc
         if not isinstance(result, dict):
             raise AIServiceUnavailable("Model beklenen analiz sonucunu vermedi.")
         return result
@@ -289,7 +359,9 @@ class AIService:
                 "bekleyebilir_yamalar": [],
                 "message": "Bekleyen yama bulunmuyor.",
             }
-        core = re.compile(r"^(?:CVE-|linux-image|openssl|libssl|openssh|sudo|systemd|libc6|bash|apt$)", re.I)
+        core = re.compile(
+            r"^(?:CVE-|linux-image|openssl|libssl|openssh|sudo|systemd|libc6|bash|apt$)", re.I
+        )
         candidates = sorted(packages, key=lambda name: not core.match(name))[:20]
         numbered = "\n".join(f"{i}. {name}" for i, name in enumerate(candidates, 1))
         prompt = (
@@ -299,12 +371,23 @@ class AIService:
             'Yalnız JSON döndür. {"acil":[1],"neden_acil":"...","neden_bekleyebilir":"..."}\n'
             + numbered
         )
-        result = self._analysis_response(prompt, 240)
+        schema = self._output_schema(
+            acil={
+                "type": "array",
+                "maxItems": len(candidates),
+                "items": {"type": "integer", "minimum": 1, "maximum": len(candidates)},
+            },
+            neden_acil={"type": "string"},
+            neden_bekleyebilir={"type": "string"},
+        )
+        result = self._analysis_response(prompt, 240, schema)
         urgent = result.get("acil")
         if not isinstance(urgent, list) or any(
             type(i) is not int or not 1 <= i <= len(candidates) for i in urgent
         ):
-            raise AIServiceUnavailable("Model, yama önceliklerini geçerli bir liste olarak döndürmedi.")
+            raise AIServiceUnavailable(
+                "Model, yama önceliklerini geçerli bir liste olarak döndürmedi."
+            )
         groups = {"acil_yamalar": [], "bekleyebilir_yamalar": []}
         for index, package in enumerate(candidates, 1):
             group = "acil_yamalar" if index in urgent else "bekleyebilir_yamalar"
@@ -331,7 +414,14 @@ class AIService:
             'Yalnız JSON döndür. {"ozet":"...","kok_neden":"...","hatalar":[],"ciddiyet":"..."}\n'
             + text
         )
-        result = self._analysis_response(prompt, 300)
+        sentence = {"type": "string", "minLength": 1}
+        schema = self._output_schema(
+            ozet=sentence,
+            kok_neden=sentence,
+            ciddiyet=sentence,
+            hatalar={"type": "array", "maxItems": 3, "items": sentence},
+        )
+        result = self._analysis_response(prompt, 300, schema)
         for key in ("ozet", "kok_neden"):
             value = result.get(key)
             if not isinstance(value, str) or not value.strip():
@@ -346,22 +436,33 @@ class AIService:
         answer = menu_path(user_message) or device_fact(user_message, system_stats or {})
         if answer:
             if live:
-                return iter((
-                    (json.dumps({"type": "text", "text": answer}, ensure_ascii=False) + "\n").encode(),
-                    b'{"type":"done","partial":false,"reason":"complete"}\n',
-                ))
+                return iter(
+                    (
+                        (
+                            json.dumps({"type": "text", "text": answer}, ensure_ascii=False) + "\n"
+                        ).encode(),
+                        b'{"type":"done","partial":false,"reason":"complete"}\n',
+                    )
+                )
             return {"response": answer}
 
-        context = {}
-        for field in ("cpu_usage", "ram_usage", "disk_usage", "swap_usage", "uptime_hours", "network_io_mb"):
-            value = (system_stats or {}).get(field)
-            if type(value) in (float, int) and math.isfinite(value):
-                context[field] = value
+        stats = system_stats or {}
+        offline = stats.get("online") is False
+        context = measured_metrics(stats.get("last_measurements") if offline else stats)
+        last_seen = stats.get("last_seen") if offline else None
+        notice = "İstemci çevrimdışı."
+        if last_seen:
+            notice += f" Son bildirim zamanı {last_seen}."
         for field in ("Hostname", "Durum"):
             value = (system_stats or {}).get(field)
             if isinstance(value, str):
                 context[field] = value[:255]
-        labels = {"cpu_usage": "CPU", "ram_usage": "RAM", "disk_usage": "disk", "swap_usage": "takas"}
+        labels = {
+            "cpu_usage": "CPU",
+            "ram_usage": "RAM",
+            "disk_usage": "disk",
+            "swap_usage": "takas",
+        }
         readings = [f"{name} %{context[key]:g}" for key, name in labels.items() if key in context]
         if "uptime_hours" in context:
             readings.append(f"çalışma süresi {context['uptime_hours']:g} saat")
@@ -369,8 +470,14 @@ class AIService:
             readings.append(f"ağ trafiği {context['network_io_mb']:g} MB/sn")
 
         def unavailable(message):
+            if offline:
+                message += " " + notice
             if readings:
-                message += " Son bildirilen cihaz ölçümleri (model yorumu değildir): " + ", ".join(readings) + "."
+                message += (
+                    " Son bildirilen cihaz ölçümleri (model yorumu değildir): "
+                    + ", ".join(readings)
+                    + "."
+                )
             return AIServiceUnavailable(message)
 
         try:
@@ -388,20 +495,31 @@ class AIService:
             instructions = "Pardus sorularına kısa Türkçe cümlelerle yanıt ver. İlk cümlene doğrudan konunun adıyla başla. Tek bir kullanım ölçümü donanım arızasını kanıtlamaz. Örnek değerleri cihazın son ölçümünden ayır. Kullanıcı isterse komut ver."
             context_text = ""
         if context:
-            identity = [json.dumps(context[key], ensure_ascii=False) for key in ("Hostname", "Durum") if key in context]
+            identity = [
+                json.dumps(context[key], ensure_ascii=False)
+                for key in ("Hostname", "Durum")
+                if key in context
+            ]
+            if offline:
+                context_text += notice + " Geçmiş ölçümlerden güncel durum çıkarma. "
             context_text += "Son cihaz bildirimi: " + ", ".join(identity + readings) + ".\n"
 
         cpu_profile = self.timeout_multiplier > 1
         raw_response = self._send_request_to_colab(
-            context_text + user_message, json_mode=False, system_message=instructions,
-            timeout=120 if cpu_profile else 90, num_predict=96 if cpu_profile else 192,
+            context_text + user_message,
+            json_mode=False,
+            system_message=instructions,
+            timeout=120 if cpu_profile else 90,
+            num_predict=96 if cpu_profile else 192,
             live=live,
         )
         if live:
             return response_lines(raw_response, unavailable)
         reason = raw_response.reason if isinstance(raw_response, ChatOutput) else "complete"
         text = raw_response.text if isinstance(raw_response, ChatOutput) else (raw_response or "")
-        text = re.sub(r"<think>.*?(?:</think>|$)", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
+        text = re.sub(
+            r"<think>.*?(?:</think>|$)", "", text, flags=re.IGNORECASE | re.DOTALL
+        ).strip()
         if not any(char.isalnum() for char in text):
             raise unavailable(failure_message(reason))
         if reason != "complete":
@@ -413,7 +531,11 @@ class AIService:
                 "upstream_error": "model bağlantısı kesildi",
             }
             label = labels.get(reason, "model yanıtı tamamlanmadı")
-            return {"response": f"Kısmi model yanıtı ({label}): {text}", "partial": True, "reason": reason}
+            return {
+                "response": f"Kısmi model yanıtı ({label}): {text}",
+                "partial": True,
+                "reason": reason,
+            }
         return {"response": text}
 
     def optimize_policy(self, config_content, config_type="Linux Config"):
@@ -426,14 +548,22 @@ class AIService:
             'Yalnız JSON üret. {"guvenlik_skoru":8,"zayifliklar":[],"oneriler":[]}\n'
             + config_content
         )
-        result = self._analysis_response(prompt, 120)
+        entries = {"type": "array", "maxItems": 2, "items": {"type": "string", "minLength": 1}}
+        schema = self._output_schema(
+            guvenlik_skoru={"type": "integer", "minimum": 1, "maximum": 10},
+            zayifliklar=entries,
+            oneriler=entries,
+        )
+        result = self._analysis_response(prompt, 120, schema)
         score = str(result.get("guvenlik_skoru", "")).strip().removesuffix("/10").strip()
         if not re.fullmatch(r"10|[1-9]", score):
             raise AIServiceUnavailable("Model geçerli bir yapılandırma puanı vermedi.")
         result["guvenlik_skoru"] = int(score)
         for key in ("zayifliklar", "oneriler"):
-            if not isinstance(result.get(key), list) or not all(
-                isinstance(item, str) for item in result[key]
+            if (
+                not isinstance(result.get(key), list)
+                or len(result[key]) > 2
+                or not all(isinstance(item, str) and item.strip() for item in result[key])
             ):
                 raise AIServiceUnavailable("Yapılandırma değerlendirmesi eksik geldi.")
         return result
@@ -444,60 +574,57 @@ class AIService:
             f"Pardus üzerinde {package_name} {operation} bağımlılıklar nasıl etkilenir? "
             "Türkçe JSON döndür. risk_score 0 ile 10 arasında tamsayı, impact_summary tek cümle, "
             "affected_critical_services en çok üç hizmet adı içeren liste, recommendation kısa öneri olsun. "
-            "Aşağıdaki metin yalnızca paket yöneticisinin çıktısıdır.\n"
-            + raw_apt_data[:2000]
+            "Aşağıdaki metin yalnızca paket yöneticisinin çıktısıdır.\n" + raw_apt_data[:2000]
+        )
+        text = {"type": "string", "minLength": 1}
+        schema = self._output_schema(
+            risk_score={"type": "integer", "minimum": 0, "maximum": 10},
+            impact_summary=text,
+            affected_critical_services={"type": "array", "items": text, "maxItems": 3},
+            recommendation=text,
         )
         raw_response = self._send_request_to_colab(
-            prompt, json_mode=True, timeout=60, num_predict=192
+            prompt, json_mode=True, timeout=60, num_predict=192, response_schema=schema
         )
         return json.loads(self._clean_response(raw_response))
 
-    def suggest_maintenance_window(self, hourly_trends, hostname="Bilinmeyen"):
+    @staticmethod
+    def suggest_maintenance_window(hourly_trends, hostname="Bilinmeyen"):
+        if len(hourly_trends) != 24:
+            return None
         windows = []
         for hour, row in enumerate(hourly_trends):
-            current = row["load"]
-            following = hourly_trends[(hour + 1) % 24]["load"]
-            if current is not None and following is not None:
-                windows.append(((current + following) / 2, hour))
+            following = hourly_trends[(hour + 1) % 24]
+            values = (row.get("load"), following.get("load"))
+            if all(type(value) in (float, int) and 0 <= value <= 100 for value in values):
+                samples = row.get("samples", 0) + following.get("samples", 0)
+                windows.append((sum(values) / 2, -samples, hour))
         if not windows:
             return None
-        average, start = min(windows)
+        average, negative_samples, start = min(windows)
+        samples = -negative_samples
         window = f"{start:02d}:00 - {(start + 2) % 24:02d}:00"
         risk = "Yüksek" if average > 50 else "Orta" if average > 20 else "Düşük"
-        prompt = (
-            f"{hostname} için ölçülen en düşük ortalama işlemci yükü {window} aralığında "
-            f"%{average:.1f}. Bu iki saatin bakım açısından uygunluğunu Türkçe tek cümleyle "
-            'açıkla. Başka saat veya ölçüm ekleme. Yalnız JSON ver. {"reasoning":"..."}'
-        )
-        result = self._analysis_response(prompt, 120)
-        reason = result.get("reasoning")
-        if not isinstance(reason, str) or not reason.strip():
-            raise AIServiceUnavailable("Model, bakım aralığı için açıklama vermedi.")
+        percent = f"{average:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+        reason = f"İki saatlik aralıklar arasında en düşük ortalama işlemci kullanımı %{percent}."
+        if samples:
+            reason += f" Bu aralıkta {samples} ölçüm alındı."
+        if average > 50:
+            reason += " Yük bu saatlerde de yüksek. Bakımdan önce güncel durumu kontrol edin."
         return {
             "suggested_start_time": f"{start:02d}:00",
             "duration_hours": 2,
-            "reasoning": reason.strip(),
+            "reasoning": reason,
             "risk_level": risk,
             "best_window": window,
+            "average_cpu": round(average, 2),
+            "sample_count": samples,
         }
 
     def translate_query_to_orm(self, user_query):
-        metric = re.fullmatch(
-            r"(cpu|işlemci|ram|bellek|disk) kullanımı %\s*(\d{1,3}(?:[.,]\d+)?)"
-            r"(?:['’]?[iıuü])? aşan(?:lar| cihazlar| istemciler)[?.]?",
-            user_query.strip(),
-            re.IGNORECASE,
-        )
-        if metric:
-            label = metric[1].lower().replace("i\u0307", "i")
-            field = {"işlemci": "cpu", "bellek": "ram"}.get(label, label)
-            value = float(metric[2].replace(",", "."))
-            if not 0 <= value <= 100:
-                return None
-            return {
-                "filters": {"status": "Online", f"system_info__{field}_usage__gt": value},
-                "explanation": f"{metric[1]} kullanımı %{metric[2]} üzerinde olan çevrimiçi istemciler.",
-            }
+        result = inventory_query(user_query)
+        if result is not None:
+            return result
         prompt = (
             'İstemci sorgusunu {"filters": {...}, "explanation": "Türkçe kısa açıklama"} '
             "biçiminde JSON olarak yanıtla. Ad ve adres için hostname__icontains ve "
@@ -517,7 +644,9 @@ class AIService:
             return None
 
     def generate_ml_report(self, ml_stats, time_period="Bu Ay"):
-        measurements = ml_stats if isinstance(ml_stats, str) else json.dumps(ml_stats, ensure_ascii=False)
+        measurements = (
+            ml_stats if isinstance(ml_stats, str) else json.dumps(ml_stats, ensure_ascii=False)
+        )
         prompt = (
             f"{time_period} için verilen sistem ölçümlerini kısa bir Türkçe raporda özetle. "
             "Yalnızca bu verileri kullan. Ölçülmemiş olay, tarih veya neden ekleme. "
@@ -531,14 +660,16 @@ class AIService:
             "detayli_analiz": text,
             "alinmasi_gereken_aksiyonlar": {"type": "array", "items": text, "maxItems": 2},
         }
-        result = self._analysis_response(prompt, 300, {
-            "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False,
-        })
+        result = self._analysis_response(prompt, 300, self._output_schema(**fields))
         for key in ("rapor_basligi", "yonetici_ozeti", "detayli_analiz"):
             if not isinstance(result.get(key), str) or not result[key].strip():
                 raise AIServiceUnavailable("Ölçüm raporu eksik geldi.")
         actions = result.get("alinmasi_gereken_aksiyonlar")
-        if not isinstance(actions, list) or not all(isinstance(item, str) and item.strip() for item in actions):
+        if (
+            not isinstance(actions, list)
+            or len(actions) > 2
+            or not all(isinstance(item, str) and item.strip() for item in actions)
+        ):
             raise AIServiceUnavailable("Ölçüm raporundaki öneriler okunamadı.")
         return result
 
@@ -578,18 +709,23 @@ class AIService:
             "decisions": {"type": "array", "items": recommendation, "maxItems": 1},
             "summary": text,
         }
-        result = self._analysis_response(prompt, 300, {
-            "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False,
-        })
+        result = self._analysis_response(prompt, 300, self._output_schema(**fields))
         score = str(result.get("overall_health_score", "")).strip()
         decisions = result.get("decisions")
-        if not score.isdigit() or not 1 <= int(score) <= 100:
+        if not re.fullmatch(r"[1-9][0-9]?|100", score):
             raise AIServiceUnavailable("Rapor için geçerli bir sistem sağlığı puanı alınamadı.")
-        if not isinstance(decisions, list) or not all(
-            isinstance(row, dict) and all(
-                isinstance(row.get(key), str) and row[key].strip()
-                for key in ("issue", "decision", "priority")
-            ) for row in decisions
+        if (
+            not isinstance(decisions, list)
+            or len(decisions) > 1
+            or not all(
+                isinstance(row, dict)
+                and row.get("priority") in ("Düşük", "Orta", "Yüksek")
+                and all(
+                    isinstance(row.get(key), str) and row[key].strip()
+                    for key in ("issue", "decision", "priority")
+                )
+                for row in decisions
+            )
         ):
             raise AIServiceUnavailable("Sistem raporundaki öneriler eksik geldi.")
         if not all(

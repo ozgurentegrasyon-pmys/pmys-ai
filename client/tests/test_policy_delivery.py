@@ -24,7 +24,9 @@ class PolicyDeliveryTests(GatewayTestCase):
         self.owner = User.objects.create(username="alice", email="alice@example.test")
         self.other = User.objects.create(username="bob", email="bob@example.test")
         self.device_id = uuid.uuid4()
-        self.device = Client.objects.create(uuid=str(self.device_id), pmys_device_id=self.device_id)
+        self.device = Client.objects.create(
+            uuid=str(self.device_id), pmys_device_id=self.device_id, status="Online"
+        )
         self.device.users_logged_in.add(self.owner)
         self.other_device = Client.objects.create(
             uuid=str(uuid.uuid4()), pmys_device_id=uuid.uuid4()
@@ -182,18 +184,12 @@ class PolicyDeliveryTests(GatewayTestCase):
         self.assertEqual(self.assign().status_code, 201)
         self.assertTrue(PolicyDelivery.objects.filter(status="queued").exists())
         path = f"/user/users/{self.owner.pk}/"
-        response = self.client.patch(
-            path, {"is_active": False}, content_type="application/json"
-        )
+        response = self.client.patch(path, {"is_active": False}, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertFalse(process_next_policy_delivery())
-        self.assertTrue(
-            PolicyAssignment.objects.filter(assigned_to=self.owner).exists()
-        )
+        self.assertTrue(PolicyAssignment.objects.filter(assigned_to=self.owner).exists())
         self.assertFalse(PolicyDelivery.objects.exists())
-        response = self.client.patch(
-            path, {"is_active": True}, content_type="application/json"
-        )
+        response = self.client.patch(path, {"is_active": True}, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertTrue(PolicyDelivery.objects.filter(status="queued").exists())
         User.objects.filter(pk=self.owner.pk).update(is_active=False)
@@ -214,17 +210,13 @@ class PolicyDeliveryTests(GatewayTestCase):
         payload = {"device_id": str(self.device_id), "inventory": {"users": ["alice"]}}
         heartbeat = "/internal/agent/heartbeat"
         self.assertEqual(
-            self.client.post(
-                heartbeat, payload, content_type="application/json"
-            ).status_code,
+            self.client.post(heartbeat, payload, content_type="application/json").status_code,
             200,
         )
         self.assertFalse(PolicyDelivery.objects.exists())
         payload["inventory"]["users"] = ["renamed"]
         self.assertEqual(
-            self.client.post(
-                heartbeat, payload, content_type="application/json"
-            ).status_code,
+            self.client.post(heartbeat, payload, content_type="application/json").status_code,
             200,
         )
         self.assertEqual(PolicyDelivery.objects.get().payload["username"], "renamed")

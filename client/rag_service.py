@@ -15,23 +15,42 @@ def menu_path(question):
     if not re.search(r"nerede|nereden|hangi (?:sekme|menü|ekran)|menü yolu|nasıl ulaş", query):
         return None
     try:
-        lines = (Path(settings.BASE_DIR) / "documents" / "ui_guide.txt").read_text(encoding="utf-8").splitlines()
+        lines = (
+            (Path(settings.BASE_DIR) / "documents" / "ui_guide.txt")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        )
     except OSError:
         return None
-    paths = []
+    paths = set()
     for line in lines:
-        path = line.partition(".")[0]
-        label = path.rsplit(" > ", 1)[-1].replace("İ", "i").lower()
-        if path.startswith("Yapay zekâ > ") and re.search(r"\b" + re.escape(label), query):
-            paths.append(path)
+        parts = line.partition(".")[0].split(" > ")
+        if parts[0] != "Yapay zekâ":
+            continue
+        for depth, label in enumerate(parts[1:], 2):
+            normalized = label.replace("İ", "i").replace("I", "ı").lower()
+            if re.search(r"\b" + re.escape(normalized), query):
+                paths.add(" > ".join(parts[:depth]))
     matches = [path for path in paths if not any(other.startswith(path + " > ") for other in paths)]
     return matches[0] if len(matches) == 1 else None
 
 
 def panel_question(query):
-    words = ("sitede", "arayüz", "panel", "pmys", "menü", "buton", "sekme",
-             "log analizi", "betik oluşturucu", "yama öncelikleri", "betik incelemesi",
-             "ai script", "script düzeltme")
+    words = (
+        "sitede",
+        "arayüz",
+        "panel",
+        "pmys",
+        "menü",
+        "buton",
+        "sekme",
+        "log analizi",
+        "betik oluşturucu",
+        "yama öncelikleri",
+        "betik incelemesi",
+        "ai script",
+        "script düzeltme",
+    )
     return any(word in query.lower() for word in words)
 
 
@@ -51,9 +70,7 @@ class RAGService:
             )
         )
         self.persist_directory = os.environ.get("AI_VECTOR_DIR", "/app/data/vector_db")
-        db = Chroma(
-            persist_directory=self.persist_directory, embedding_function=self.embeddings
-        )
+        db = Chroma(persist_directory=self.persist_directory, embedding_function=self.embeddings)
         if not db._collection.count():
             from langchain_text_splitters import RecursiveCharacterTextSplitter
 
